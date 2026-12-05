@@ -2,7 +2,7 @@
 
 all notable changes to this project are documented in this file.
 
-## unreleased
+## 0.12.4 - 2026-12-05
 
 ### changed
 - `lepiter-core`: `PageMeta::updated_at` and `Page::updated_at` are a

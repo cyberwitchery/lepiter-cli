@@ -16,6 +16,8 @@ all notable changes to this project are documented in this file.
   `{{…}}` annotations, escapes and emphasis markers; `unescape` is public
 - `lepiter-core`: `page_to_markdown` and `MarkdownPage` write and read the
   markdown of `export` and `import`
+- `docs/markdown.md` describes the format of `export` and `import`, and
+  `docs/configuration.md` every environment variable
 
 ### deprecated
 - `lepiter-core`: `KnowledgeBase` (use `KnowledgeBaseIndex::open`),
@@ -47,6 +49,7 @@ all notable changes to this project are documented in this file.
 - the top-level usage lists each subcommand with its arguments and what it does;
   the flags are in `lepiter-cli <subcommand> --help`. the help overlay lists a
   mode's keys before the global ones
+- help goes to stdout, so `lepiter-cli help | less` works
 - `import` says how many of the pages it wrote replaced an existing file
 
 ### fixed

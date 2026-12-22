@@ -1435,17 +1435,17 @@ mod help {
     fn no_args_prints_usage() {
         let out = run(&[]);
         assert!(out.status.success());
-        let err = stderr(&out);
-        assert!(err.contains("lepiter-cli"));
-        assert!(err.contains("subcommands:"));
+        let text = stdout(&out);
+        assert!(text.contains("lepiter-cli"));
+        assert!(text.contains("subcommands:"));
     }
 
     #[test]
     fn help_flag_prints_usage() {
         let out = run(&["--help"]);
         assert!(out.status.success());
-        let err = stderr(&out);
-        assert!(err.contains("subcommands:"));
+        let text = stdout(&out);
+        assert!(text.contains("subcommands:"));
     }
 
     #[test]
@@ -1469,10 +1469,10 @@ mod help {
                     "`{cmd} {flag}` should exit 0, got {:?}",
                     out.status
                 );
-                let err = stderr(&out);
+                let text = stdout(&out);
                 assert!(
-                    err.contains(&format!("usage: lepiter-cli {cmd}")),
-                    "`{cmd} {flag}` should print its usage, got: {err}"
+                    text.contains(&format!("usage: lepiter-cli {cmd}")),
+                    "`{cmd} {flag}` should print its usage, got: {text}"
                 );
             }
         }
@@ -1482,8 +1482,11 @@ mod help {
     fn help_takes_precedence_over_a_knowledge_base_path() {
         let out = run(&["list", &fixtures_path_str(), "--help"]);
         assert!(out.status.success());
-        assert!(stderr(&out).contains("usage: lepiter-cli list"));
-        assert!(stdout(&out).is_empty(), "help should not list pages");
+        assert!(stdout(&out).starts_with("usage: lepiter-cli list"));
+        assert!(
+            !stdout(&out).contains("fixture-page"),
+            "help should not list pages"
+        );
     }
 
     #[test]

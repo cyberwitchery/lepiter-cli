@@ -16,6 +16,7 @@ pub use info::print_kb_info;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -129,6 +130,11 @@ pub fn find_command(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.name() == name)
 }
 
+/// Prints the top-level usage on stdout, as the answer to a request for it.
+pub fn print_usage() -> Result<()> {
+    output::print(|out| Ok(writeln!(out, "{}", usage())?))
+}
+
 /// The top-level usage text.
 pub fn usage() -> String {
     let mut usage = String::from("lepiter-cli <subcommand|kb-path> [args]\n\nsubcommands:\n");
@@ -182,7 +188,7 @@ pub fn parse_args(args: Vec<String>, spec: &ArgSpec<'_>) -> Result<Option<Parsed
 
     while let Some(arg) = iter.next() {
         if arg == "-h" || arg == "--help" {
-            eprintln!("{}", spec.usage());
+            output::print(|out| Ok(writeln!(out, "{}", spec.usage())?))?;
             return Ok(None);
         }
         if spec.toggles.contains(&arg.as_str()) {

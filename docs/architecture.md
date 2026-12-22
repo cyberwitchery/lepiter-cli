@@ -1,42 +1,57 @@
 # architecture
 
-## overview
+this page says which module does what, and which rules hold across them. the
+workspace has two crates: `lepiter-core` reads knowledge bases and knows
+nothing about terminals, and `lepiter-cli` (in `lepiter-tui/`) is the binary
+built on it.
 
-the project separates parsing/modeling concerns from terminal rendering.
+## lepiter-core
 
-`lepiter-core`:
+- `index`: `KnowledgeBaseIndex`, the metadata of every page and the links between them
+- `parse`: page json to `Page` and `Node`
+- `snippet`: `SNIPPET_TYPES`, the one table of snippet types. the parser, the
+  editor, import and the support matrix all read it
+- `inline`: `tokenize_inline`, the only walk over inline text. it decides what a
+  link, code or `{{…}}` annotation is, for the link index, the reader, export and
+  import alike
+- `render`: nodes to plain text
+- `markdown`: the format of `export` and `import`, both directions
+- `search`: the content search the reader and `search --full-text` share
+- `model`, `properties`, `time`, `util`: the types above, `lepiter.properties`,
+  timestamps and helpers
+- `plugin`: the protocol of external snippet renderers and a macro for writing one
 
-- scans `.lepiter` files
-- builds `KnowledgeBaseIndex` (`HashMap<PageId, PageMeta>`)
-- lazily parses page content to `Page`
-- normalizes recursive source json into a stable block model (`Node`)
-- resolves attachment paths relative to kb root (`AttachmentResolver`)
-- optional external renderers handle unknown snippet types via ipc
+## lepiter-cli
 
-`lepiter-cli` (package in `lepiter-tui/`):
+- `cli/`: one file per subcommand (`info`, `list`, `ids`, `search`, `show`,
+  `links`, `tags`, `check`, `export`, `import`). `cli/mod.rs` parses arguments and
+  holds the list of subcommands the usage is built from. `cli/output.rs` is the
+  only way to stdout, so a closed pipe ends every command quietly
+- `tui/`: `state` is what is on screen and the operations on it, `input` the
+  table of keys and what they do, `views` the drawing, `render` pages to styled
+  lines, `edit` the editor, `plugins` the processes that render unknown snippets
+- `page_file`: builds a new page's json and writes page files, for the editor and import
+- `inline`, `highlight`: inline markdown and code colouring, for the reader and `show`
 
-- consumes `lepiter-core` api
-- implements the cli subcommands (`info`, `list`, `search`, `show`, `links`, `tags`, `check`, `export`, `import`)
-- keeps a filtered list of page ids
-- caches rendered pages after first open
-- supports link-driven navigation, search, backlinks, and snippet editing
+## the index
 
-## data flow
+`KnowledgeBaseIndex::open` reads each page file's id, title, tags and time, and
+`lepiter.properties`. page content is not kept: `load_page` parses one file when
+asked. besides the metadata the index holds the page ids in title order, the
+pages of each title, ids that more than one file claims, and what it could not
+read. `build_backlinks` adds links in both directions, which takes a scan of
+every page; the tui does that at start, so backlinks are there from the first page.
 
-1. `KnowledgeBaseIndex::open(path)` scans metadata.
-2. list mode shows sorted metadata.
-3. opening a page calls `KnowledgeBaseIndex::load_page(id)`.
-4. tui renders normalized nodes and caches the rendered result.
-5. link navigation resolves to page ids and opens lazily.
+## the tui's caches
 
-## resilience rules
+parsed pages, rendered pages and page text for the search are each in an lru
+cache of a fixed size, so memory does not grow with the knowledge base.
+[configuration.md](configuration.md) has the sizes.
 
-- unknown snippet/node types are never fatal.
-- unknown types map to `Node::Unknown { typ, raw }`.
-- non-fatal indexing issues are stored in `KnowledgeBaseIndex::index_issues`.
+## rules
 
-## performance notes
-
-- the tui avoids eager parsing of all pages.
-- parsing and render caching are per opened page.
-- the index stores metadata and file paths only.
+- an unknown snippet type is never fatal: it becomes `Node::Unknown { typ, raw }`
+- a page file that cannot be read does not stop the others. it is in
+  `KnowledgeBaseIndex::index_issues`, and `check` reports it
+- the editor changes only the field it edits; the rest of the page's json is
+  written back as it was read

@@ -44,9 +44,16 @@ all notable changes to this project are documented in this file.
 - **breaking**, `lepiter-core`: `render_nodes_to_text_with`, `BlockEscaping`,
   `escape_block_start`, `unescape_block_start`, `is_standalone_link` and
   `parse_standalone_link` are private; use `page_to_markdown` and `MarkdownPage`
+- the top-level usage lists each subcommand with its arguments and what it does;
+  the flags are in `lepiter-cli <subcommand> --help`. the help overlay lists a
+  mode's keys before the global ones
 - `import` says how many of the pages it wrote replaced an existing file
 
 ### fixed
+- `tui --help` prints the usage and an unknown flag exits with 2, as with every
+  other subcommand; both were taken as the knowledge base path
+- the editor shows the text snippet being edited as its source. it hid the
+  markdown markers, so the cursor marked the wrong character after one
 - `links`, `check`, backlinks, `export`, `show --open-links` and the reader agree
   on what is a link: one inside a `{{…}}` annotation is annotation text
   everywhere, and an annotation inside inline code is code

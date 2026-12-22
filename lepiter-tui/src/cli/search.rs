@@ -10,10 +10,10 @@ use super::{ArgSpec, open_kb, parse_args};
 use crate::util::matching_snippet;
 use serde::Serialize;
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli search [--full-text] [--tsv] [--json] <query> [kb-path]\n\n\
-            searches by title, id, and tags, optionally page content too.\n\n\
-            flags:\n  \
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "search [--full-text] [--tsv] [--json] <query> [kb-path]",
+    summary: "searches by title, id, and tags, optionally page content too.",
+    details: "flags:\n  \
               --full-text  also search page content\n  \
               --tsv        output as tab-separated values\n  \
               --json       include match kind alongside page metadata",

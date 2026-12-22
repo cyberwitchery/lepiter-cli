@@ -9,11 +9,11 @@ use serde::Serialize;
 use super::output::{BrokenLinkJson, PageRefJson, print, title_or_id, write_json};
 use super::{ArgSpec, open_kb, parse_args, warn_index_issues};
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli check [--json] [kb-path]\n\n\
-            validates knowledge base integrity. exits with status 1 if any issues\n\
-            are found (broken links, orphan pages, duplicate titles, duplicate\n\
-            ids, missing attachments).\n\n\
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "check [--json] [kb-path]",
+    summary: "validates knowledge base integrity.",
+    details: "exits with status 1 if any issues are found (broken links, orphan pages,\n\
+            duplicate titles, duplicate ids, missing attachments, unreadable files).\n\n\
             flags:\n  \
               --json  output as json",
     toggles: &["--json"],

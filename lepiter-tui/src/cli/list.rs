@@ -7,10 +7,10 @@ use super::format::truncate_chars;
 use super::output::{PageMetaJson, print, write_json};
 use super::{ArgSpec, open_kb, parse_args};
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli list [--tsv] [--json] [kb-path]\n\n\
-            lists pages, as pretty columns by default.\n\n\
-            flags:\n  \
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "list [--tsv] [--json] [kb-path]",
+    summary: "lists pages, as pretty columns by default.",
+    details: "flags:\n  \
               --tsv   output as tab-separated values\n  \
               --json  output page metadata as a json array",
     toggles: &["--tsv", "--json"],

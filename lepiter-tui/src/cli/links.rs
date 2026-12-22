@@ -8,10 +8,10 @@ use serde::Serialize;
 use super::output::{PageRefJson, print, title_or_id, write_json};
 use super::{ArgSpec, open_kb, parse_args, resolve_page_id_by_title};
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli links [--dot] [--json] [--for <page>] [kb-path]\n\n\
-            shows the page link graph.\n\n\
-            flags:\n  \
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "links [--dot] [--json] [--for <page>] [kb-path]",
+    summary: "shows the page link graph.",
+    details: "flags:\n  \
               --dot       output as graphviz dot\n  \
               --json      output as json with nodes and edges arrays\n  \
               --for PAGE  show only links involving PAGE (ego graph, resolved by title)",

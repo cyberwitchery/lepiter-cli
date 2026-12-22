@@ -1459,7 +1459,8 @@ mod help {
     #[test]
     fn every_subcommand_accepts_help() {
         for cmd in [
-            "info", "list", "ids", "search", "show", "links", "tags", "check", "export", "import",
+            "tui", "info", "list", "ids", "search", "show", "links", "tags", "check", "export",
+            "import",
         ] {
             for flag in ["--help", "-h"] {
                 let out = run(&[cmd, flag]);
@@ -1488,7 +1489,8 @@ mod help {
     #[test]
     fn unknown_flag_exits_with_status_2() {
         for cmd in [
-            "info", "list", "ids", "search", "show", "links", "tags", "check", "export", "import",
+            "tui", "info", "list", "ids", "search", "show", "links", "tags", "check", "export",
+            "import",
         ] {
             let out = run(&[cmd, "--badarg", &fixtures_path_str()]);
             assert_eq!(

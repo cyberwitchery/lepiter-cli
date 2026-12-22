@@ -7,10 +7,10 @@ use lepiter_core::{KnowledgeBaseIndex, LinkKind, LinkTargetKind, Page, page_to_m
 
 use super::{ArgSpec, open_kb, parse_args};
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli export <output-dir> [kb-path]\n\n\
-            bulk-exports all pages to a directory of markdown files with\n\
-            yaml frontmatter and rewritten internal links.",
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "export <output-dir> [kb-path]",
+    summary: "exports every page to a markdown file, with frontmatter and rewritten links.",
+    details: "",
     toggles: &[],
     valued: &[],
 };

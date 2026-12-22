@@ -11,10 +11,10 @@ use serde::Serialize;
 use super::output::{BrokenLinkJson, PageRefJson, print, title_or_id, write_json};
 use super::{ArgSpec, open_kb, parse_args, warn_index_issues};
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli info [--detail] [--json] [kb-path]\n\n\
-            prints a knowledge base metadata summary.\n\n\
-            flags:\n  \
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "info [--detail] [--json] [kb-path]",
+    summary: "prints a knowledge base metadata summary.",
+    details: "flags:\n  \
               --detail  show broken links, orphan pages, tag distribution, snippet type breakdown\n  \
               --json    output as json (combinable with --detail)",
     toggles: &["--detail", "--json"],

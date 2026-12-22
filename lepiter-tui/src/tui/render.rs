@@ -8,17 +8,9 @@ use lepiter_core::{
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use super::plugins::{PluginManager, PluginRender};
 use crate::highlight::{CodeToken, tokenize_code_block};
-use crate::inline::{InlineElement, parse_inline};
-use crate::plugins::{PluginManager, PluginRender};
-
-#[derive(Debug, Clone)]
-pub struct LinkTarget {
-    pub label: String,
-    /// the link target, or a wikilink's name as written.
-    pub target: String,
-    pub kind: LinkKind,
-}
+use crate::inline::{InlineElement, LinkTarget, parse_inline};
 
 #[derive(Debug, Clone)]
 pub struct RenderedPage {
@@ -218,109 +210,61 @@ pub fn render_node(
     }
 }
 
-/// Convert parsed inline elements to ratatui spans.
-///
-/// When `links` is `Some`, link targets are tracked and numbered markers
-/// (`[1]`, `[2]`, …) are appended after each link.  When `None`, links are
-/// rendered as styled text without markers or tracking.  An image is tracked
-/// and marked exactly as a link is.
-fn render_inline_to_spans(
-    elements: Vec<InlineElement>,
-    mut links: Option<&mut Vec<LinkTarget>>,
-) -> Vec<Span<'static>> {
-    let annotation_style = Style::default()
-        .fg(Color::LightMagenta)
-        .add_modifier(Modifier::BOLD);
-    let link_style = Style::default()
-        .fg(Color::LightBlue)
-        .add_modifier(Modifier::UNDERLINED);
-    let image_style = Style::default()
-        .fg(Color::LightCyan)
-        .add_modifier(Modifier::ITALIC);
+const ANNOTATION_STYLE: Style = Style::new()
+    .fg(Color::LightMagenta)
+    .add_modifier(Modifier::BOLD);
+const LINK_STYLE: Style = Style::new()
+    .fg(Color::LightBlue)
+    .add_modifier(Modifier::UNDERLINED);
+const IMAGE_STYLE: Style = Style::new()
+    .fg(Color::LightCyan)
+    .add_modifier(Modifier::ITALIC);
+const CODE_STYLE: Style = Style::new().fg(Color::Yellow).bg(Color::Black);
 
+/// renders inline markdown, adding each link and image to `links` and marking it
+/// with its number there.
+fn parse_inline_markdown(text: &str, links: &mut Vec<LinkTarget>) -> Line<'static> {
     let mut spans = Vec::new();
-    for elem in elements {
-        match elem {
+    for element in parse_inline(text) {
+        let (label, target, kind, style) = match element {
             InlineElement::Styled {
                 text,
                 bold,
                 italic,
                 code,
             } => {
-                let mut style = Style::default();
+                let mut style = if code { CODE_STYLE } else { Style::new() };
                 if bold {
                     style = style.add_modifier(Modifier::BOLD);
                 }
                 if italic {
                     style = style.add_modifier(Modifier::ITALIC);
                 }
-                if code {
-                    style = style.fg(Color::Yellow).bg(Color::Black);
-                }
                 spans.push(Span::styled(text, style));
-            }
-            InlineElement::Link { label, target } => {
-                if let Some(links) = &mut links {
-                    links.push(LinkTarget {
-                        label: label.clone(),
-                        target,
-                        kind: LinkKind::Markdown,
-                    });
-                    let idx = links.len();
-                    spans.push(Span::styled(label, link_style));
-                    spans.push(Span::styled(
-                        format!("[{idx}]"),
-                        Style::default().fg(Color::Yellow),
-                    ));
-                } else {
-                    spans.push(Span::styled(label, link_style));
-                }
-            }
-            InlineElement::Image { alt, target } => {
-                if let Some(links) = &mut links {
-                    links.push(LinkTarget {
-                        label: alt.clone(),
-                        target,
-                        kind: LinkKind::Markdown,
-                    });
-                    let idx = links.len();
-                    spans.push(Span::styled(alt, image_style));
-                    spans.push(Span::styled(
-                        format!("[{idx}]"),
-                        Style::default().fg(Color::Yellow),
-                    ));
-                } else {
-                    spans.push(Span::styled(alt, image_style));
-                }
-            }
-            InlineElement::WikiLink { text, name } => {
-                if let Some(links) = &mut links {
-                    links.push(LinkTarget {
-                        label: text.clone(),
-                        target: name,
-                        kind: LinkKind::Wiki,
-                    });
-                    let idx = links.len();
-                    spans.push(Span::styled(text, link_style));
-                    spans.push(Span::styled(
-                        format!("[{idx}]"),
-                        Style::default().fg(Color::Yellow),
-                    ));
-                } else {
-                    spans.push(Span::styled(text, link_style));
-                }
+                continue;
             }
             InlineElement::Annotation { text } => {
-                spans.push(Span::styled(text, annotation_style));
+                spans.push(Span::styled(text, ANNOTATION_STYLE));
+                continue;
             }
-        }
+            InlineElement::Link { label, target } => {
+                (label, target, LinkKind::Markdown, LINK_STYLE)
+            }
+            InlineElement::Image { alt, target } => (alt, target, LinkKind::Markdown, IMAGE_STYLE),
+            InlineElement::WikiLink { text, name } => (text, name, LinkKind::Wiki, LINK_STYLE),
+        };
+        spans.push(Span::styled(label.clone(), style));
+        links.push(LinkTarget {
+            label,
+            target,
+            kind,
+        });
+        spans.push(Span::styled(
+            format!("[{}]", links.len()),
+            Style::new().fg(Color::Yellow),
+        ));
     }
-
-    spans
-}
-
-fn parse_inline_markdown(text: &str, links: &mut Vec<LinkTarget>) -> Line<'static> {
-    Line::from(render_inline_to_spans(parse_inline(text), Some(links)))
+    Line::from(spans)
 }
 
 pub fn heading_style(level: u8) -> Style {
@@ -397,8 +341,20 @@ fn split_at_newlines(line: Line<'static>) -> Vec<Line<'static>> {
     rows
 }
 
-pub fn parse_inline_annotations(text: &str) -> Line<'static> {
-    Line::from(render_inline_to_spans(parse_inline(text), None))
+/// `text` as written, its links, code and annotations coloured as the reader does.
+pub fn style_inline_source(text: &str) -> Vec<Span<'static>> {
+    tokenize_inline(text)
+        .map(|token| {
+            let style = match token.kind {
+                InlineKind::Link { image: true, .. } => IMAGE_STYLE,
+                InlineKind::Link { .. } => LINK_STYLE,
+                InlineKind::Annotation => ANNOTATION_STYLE,
+                InlineKind::Code(_) => CODE_STYLE,
+                InlineKind::Text | InlineKind::Escape | InlineKind::Asterisks => Style::new(),
+            };
+            Span::styled(text[token.range].to_string(), style)
+        })
+        .collect()
 }
 
 pub fn render_code_block(language: Option<&str>, code: &str, out: &mut Vec<Line<'static>>) {
@@ -620,18 +576,17 @@ mod tests {
 
     #[test]
     fn literal_text_renders_as_one_plain_span_on_both_paths() {
-        let cases: [(&str, &[&str]); 4] = [
+        let cases: [(&str, &[&str]); 3] = [
             ("hello world", &["hello world"]),
             ("", &[]),
-            ("before **unclosed", &["before **unclosed"]),
             ("array[0] done", &["array[0] done"]),
         ];
         for (text, expected) in cases {
             let mut links = Vec::new();
             let md_line = parse_inline_markdown(text, &mut links);
-            let ann_line = parse_inline_annotations(text);
+            let source = Line::from(style_inline_source(text));
             assert!(links.is_empty(), "{text:?}");
-            for line in [&md_line, &ann_line] {
+            for line in [&md_line, &source] {
                 assert_eq!(span_texts(line), expected, "{text:?}");
                 assert!(
                     line.spans.iter().all(|s| s.style == Style::default()),
@@ -751,13 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn annotations_render_an_image_without_a_marker() {
-        let line = parse_inline_annotations("see ![alt](x.png) here");
-        assert_eq!(span_texts(&line), vec!["see ", "alt", " here"]);
-        assert!(has_fg(&line, 1, Color::LightCyan));
-    }
-
-    #[test]
     fn inline_annotation() {
         let mut links = Vec::new();
         let line = parse_inline_markdown("text {{gtView}} more", &mut links);
@@ -781,41 +729,35 @@ mod tests {
         );
     }
 
-    // --- parse_inline_annotations ---
+    // --- style_inline_source ---
 
     #[test]
-    fn annotations_highlight() {
-        let line = parse_inline_annotations("text {{gtView}} more");
-        assert_eq!(span_texts(&line), vec!["text ", "{{gtView}}", " more"]);
-        assert!(has_fg(&line, 1, Color::LightMagenta));
-        assert!(has_modifier(&line, 1, Modifier::BOLD));
+    fn source_is_styled_like_the_reader_and_keeps_its_markup() {
+        let text = "{{a}} `b` [[c]] ![d](e) **f** \\*";
+        let source = style_inline_source(text);
+        let shown = source
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>();
+        assert_eq!(shown, text);
+        let mut links = Vec::new();
+        let reader = parse_inline_markdown(text, &mut links);
+        for (written, read) in [
+            ("{{a}}", "{{a}}"),
+            ("`b`", "b"),
+            ("[[c]]", "c"),
+            ("![d](e)", "d"),
+        ] {
+            let style = |spans: &[Span<'static>], content: &str| {
+                spans.iter().find(|s| s.content == content).unwrap().style
+            };
+            assert_eq!(
+                style(&source, written),
+                style(&reader.spans, read),
+                "{written}"
+            );
+        }
     }
-
-    #[test]
-    fn annotations_multiple() {
-        let line = parse_inline_annotations("{{a}} mid {{b}}");
-        assert_eq!(span_texts(&line), vec!["{{a}}", " mid ", "{{b}}"]);
-        assert!(has_fg(&line, 0, Color::LightMagenta));
-        assert!(has_fg(&line, 2, Color::LightMagenta));
-    }
-
-    #[test]
-    fn annotations_renders_bold() {
-        let line = parse_inline_annotations("before **bold** after");
-        assert_eq!(span_texts(&line), vec!["before ", "bold", " after"]);
-        assert!(has_modifier(&line, 1, Modifier::BOLD));
-    }
-
-    #[test]
-    fn annotations_renders_links_without_markers() {
-        let line = parse_inline_annotations("see [[Page]] here");
-        // links are rendered but without numbered markers
-        assert_eq!(span_texts(&line), vec!["see ", "Page", " here"]);
-        assert!(has_fg(&line, 1, Color::LightBlue));
-        assert!(has_modifier(&line, 1, Modifier::UNDERLINED));
-    }
-
-    // --- render_inline_to_spans consistency ---
 
     // --- sanitize_for_terminal ---
 
@@ -847,24 +789,6 @@ mod tests {
         let mut out = Vec::new();
         render_code_block(Some("python"), "x = '\x1b[2J' # \x07", &mut out);
         assert_eq!(span_texts(&out[1]).concat(), "x = '[2J' #  ");
-    }
-
-    #[test]
-    fn both_paths_style_annotations_identically() {
-        let mut links = Vec::new();
-        let md_line = parse_inline_markdown("text {{note}} end", &mut links);
-        let ann_line = parse_inline_annotations("text {{note}} end");
-        // annotation span (index 1) should have the same style in both
-        assert_eq!(md_line.spans[1].style, ann_line.spans[1].style);
-        assert_eq!(md_line.spans[1].content, ann_line.spans[1].content);
-    }
-
-    #[test]
-    fn both_paths_style_bold_identically() {
-        let mut links = Vec::new();
-        let md_line = parse_inline_markdown("**bold**", &mut links);
-        let ann_line = parse_inline_annotations("**bold**");
-        assert_eq!(md_line.spans[0].style, ann_line.spans[0].style);
     }
 
     // --- highlight_selected_link_markers ---
@@ -926,7 +850,7 @@ mod tests {
 
     #[test]
     fn list_single_line_items() {
-        use crate::plugins::PluginManager;
+        use crate::tui::plugins::PluginManager;
         let node = Node::List {
             items: vec![
                 vec![Node::Paragraph {
@@ -951,7 +875,7 @@ mod tests {
 
     #[test]
     fn list_item_with_code_block() {
-        use crate::plugins::PluginManager;
+        use crate::tui::plugins::PluginManager;
         let node = Node::List {
             items: vec![vec![Node::Code {
                 language: Some("rust".into()),
@@ -973,7 +897,7 @@ mod tests {
 
     #[test]
     fn list_empty_item() {
-        use crate::plugins::PluginManager;
+        use crate::tui::plugins::PluginManager;
         let node = Node::List {
             items: vec![vec![Node::Text { text: "".into() }]],
         };
@@ -989,7 +913,7 @@ mod tests {
 
     #[test]
     fn list_item_with_multiple_nodes() {
-        use crate::plugins::PluginManager;
+        use crate::tui::plugins::PluginManager;
         let node = Node::List {
             items: vec![vec![
                 Node::Paragraph {
@@ -1029,7 +953,7 @@ mod tests {
     // --- multi-line text ---
 
     fn render(node: &Node) -> (Vec<Line<'static>>, Vec<LinkTarget>) {
-        use crate::plugins::PluginManager;
+        use crate::tui::plugins::PluginManager;
         let mut out = Vec::new();
         let mut links = Vec::new();
         render_node(node, &mut out, &mut links, &mut PluginManager::empty());

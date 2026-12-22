@@ -869,23 +869,12 @@ fn page_meta_match_kind(meta: &PageMeta, needle: &str) -> Option<SearchMatchKind
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use serde_json::json;
     use std::fs;
 
-    /// a directory no other test shares. `tempfile` picks the name: a timestamp
-    /// cannot, because `SystemTime::now` ticks at microsecond granularity here, so
-    /// two tests in the same process stamp the same value and share a directory.
-    fn temp_dir_path(name: &str) -> PathBuf {
-        tempfile::Builder::new()
-            .prefix(&format!("lepiter-core-{name}-"))
-            .tempdir()
-            .expect("temp dir")
-            .keep()
-    }
-
-    fn make_kb_on_disk(pages: &[(&str, &str, &[&str], &str)]) -> (PathBuf, KnowledgeBaseIndex) {
-        let dir = temp_dir_path("kb");
-        fs::create_dir_all(&dir).unwrap();
+    fn make_kb_on_disk(pages: &[(&str, &str, &[&str], &str)]) -> (TestDir, KnowledgeBaseIndex) {
+        let dir = TestDir::new();
         for (id, title, tags, body_text) in pages {
             let tags_json: Vec<Value> = tags.iter().map(|t| json!(t)).collect();
             let content = json!({
@@ -1034,7 +1023,7 @@ mod tests {
 
     #[test]
     fn resolve_page_id_by_title_exact_reports_duplicate_titles_as_ambiguous() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Rust", &[], "one"),
             ("p2", "Rust", &[], "two"),
             ("p3", "Rust Programming", &[], "three"),
@@ -1043,7 +1032,6 @@ mod tests {
             index.resolve_page_id_by_title_exact("Rust"),
             TitleResolution::Ambiguous(ids) if ids.len() == 2
         ));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1109,15 +1097,14 @@ mod tests {
 
     #[test]
     fn search_hits_empty_query_returns_nothing() {
-        let (dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "hello world")]);
+        let (_dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "hello world")]);
         assert!(index.search_hits("", false).is_empty());
         assert!(index.search_hits("  ", true).is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn search_hits_content_flag_searches_page_body() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "the quick brown fox"),
             ("p2", "Beta", &[], "lazy dog sleeps"),
         ]);
@@ -1129,7 +1116,6 @@ mod tests {
         assert_eq!(with_content.len(), 1);
         assert_eq!(with_content[0].id, "p1");
         assert_eq!(with_content[0].kind, SearchMatchKind::Content);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1149,7 +1135,6 @@ mod tests {
             hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
             ["p2"]
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1168,12 +1153,11 @@ mod tests {
             // all tag matches → same score → alphabetical by title
             assert_eq!(ids, vec!["p2", "p3", "p1"]);
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn search_hits_mixed_kinds_ranked_correctly() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "cli tools are great"),
             ("p2", "Beta", &["cli"], "no match"),
             ("p3", "CLI Reference", &[], "no match"),
@@ -1190,41 +1174,37 @@ mod tests {
         // content match last
         assert_eq!(hits[2].id, "p1");
         assert_eq!(hits[2].kind, SearchMatchKind::Content);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn search_hits_title_with_tag_stays_title() {
         // page matches both title and tag — kind should be Title (highest)
-        let (dir, index) =
+        let (_dir, index) =
             make_kb_on_disk(&[("p1", "Rust Guide", &["rust"], "also mentions rust")]);
         let hits = index.search_hits("rust", true);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].kind, SearchMatchKind::Title);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn search_hits_tag_match_takes_priority_over_content() {
-        let (dir, index) = make_kb_on_disk(&[("p1", "Some Page", &["fox"], "the fox jumps")]);
+        let (_dir, index) = make_kb_on_disk(&[("p1", "Some Page", &["fox"], "the fox jumps")]);
         let hits = index.search_hits("fox", true);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].kind, SearchMatchKind::Tag);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn search_hits_id_match_counts_as_title() {
-        let (dir, index) = make_kb_on_disk(&[("rustacean", "Some Page", &[], "body")]);
+        let (_dir, index) = make_kb_on_disk(&[("rustacean", "Some Page", &[], "body")]);
         let hits = index.search_hits("rustacean", false);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].kind, SearchMatchKind::Title);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn filter_page_ids_scored_returns_kinds() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Rust Intro", &[], "body"),
             ("p2", "Beta", &["rust"], "body"),
             ("p3", "Gamma", &[], "body"),
@@ -1235,12 +1215,11 @@ mod tests {
             scored.iter().map(|(id, k)| (id.as_str(), *k)).collect();
         assert_eq!(map["p1"], SearchMatchKind::Title);
         assert_eq!(map["p2"], SearchMatchKind::Tag);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn classify_link_target_page_prefix() {
-        let (dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "body")]);
+        let (_dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "body")]);
         assert!(matches!(
             index.classify_link_target("page:p1"),
             LinkTargetKind::InternalPage(id) if id == "p1"
@@ -1249,22 +1228,20 @@ mod tests {
             index.classify_link_target("page:nonexistent"),
             LinkTargetKind::Unknown(_)
         ));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn classify_link_target_title_fallback() {
-        let (dir, index) = make_kb_on_disk(&[("p1", "My Special Page", &[], "body")]);
+        let (_dir, index) = make_kb_on_disk(&[("p1", "My Special Page", &[], "body")]);
         assert!(matches!(
             index.classify_link_target("My Special Page"),
             LinkTargetKind::InternalPage(id) if id == "p1"
         ));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn classify_link_target_blank_padded_and_scheme_inputs() {
-        let (dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "body")]);
+        let (_dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "body")]);
         let cases: &[(&str, LinkTargetKind)] = &[
             ("", LinkTargetKind::Unknown(String::new())),
             ("   ", LinkTargetKind::Unknown("   ".to_string())),
@@ -1297,12 +1274,11 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(&index.classify_link_target(input), expected, "{input:?}");
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_wikilink_names_the_page_titled_as_written_first() {
-        let (dir, mut index) = make_kb_on_disk(&[
+        let (_dir, mut index) = make_kb_on_disk(&[
             ("p1", "Target ", &[], "body"),
             ("p2", "Twin", &[], "body"),
             ("p3", "Twin ", &[], "body"),
@@ -1338,12 +1314,11 @@ mod tests {
         assert_eq!(index.backlinks_for("p1"), &["p5"]);
         index.build_backlinks();
         assert_eq!(index.backlinks_for("p1"), &["p5"]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn resolve_page_id_by_title_empty_and_whitespace() {
-        let (dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "body")]);
+        let (_dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "body")]);
         assert_eq!(
             index.resolve_page_id_by_title(""),
             TitleResolution::NotFound
@@ -1352,27 +1327,23 @@ mod tests {
             index.resolve_page_id_by_title("   "),
             TitleResolution::NotFound
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn filter_page_ids_no_match_returns_empty() {
-        let (dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "body")]);
+        let (_dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "body")]);
         assert!(index.filter_page_ids("zzzzz").is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn open_without_lepiter_files_returns_empty_index() -> anyhow::Result<()> {
         let cases: &[&[(&str, &[u8])]] = &[&[], &[("readme.txt", b"hello"), ("data.json", b"{}")]];
         for files in cases {
-            let dir = temp_dir_path("non-lepiter");
-            fs::create_dir_all(&dir)?;
+            let dir = TestDir::new();
             for (name, body) in *files {
                 fs::write(dir.join(name), body)?;
             }
             let index = KnowledgeBase::open(&dir)?;
-            fs::remove_dir_all(&dir)?;
 
             assert!(index.pages.is_empty(), "{files:?}");
             assert!(index.index_issues.is_empty(), "{files:?}");
@@ -1382,11 +1353,9 @@ mod tests {
 
     #[test]
     fn open_reports_invalid_json_as_issue() -> anyhow::Result<()> {
-        let dir = temp_dir_path("bad-json");
-        fs::create_dir_all(&dir)?;
+        let dir = TestDir::new();
         fs::write(dir.join("broken.lepiter"), b"not json at all")?;
         let index = KnowledgeBase::open(&dir)?;
-        fs::remove_dir_all(&dir)?;
 
         assert!(index.pages.is_empty());
         assert_eq!(index.index_issues.len(), 1);
@@ -1396,11 +1365,9 @@ mod tests {
 
     #[test]
     fn open_reports_wrong_json_structure_as_issue() -> anyhow::Result<()> {
-        let dir = temp_dir_path("wrong-shape");
-        fs::create_dir_all(&dir)?;
+        let dir = TestDir::new();
         fs::write(dir.join("array.lepiter"), b"[1, 2, 3]")?;
         let index = KnowledgeBase::open(&dir)?;
-        fs::remove_dir_all(&dir)?;
 
         assert!(index.pages.is_empty());
         assert_eq!(index.index_issues.len(), 1);
@@ -1417,11 +1384,9 @@ mod tests {
 
     #[test]
     fn open_fills_in_defaults_for_minimal_page() -> anyhow::Result<()> {
-        let dir = temp_dir_path("minimal");
-        fs::create_dir_all(&dir)?;
+        let dir = TestDir::new();
         fs::write(dir.join("mypage.lepiter"), b"{}")?;
         let index = KnowledgeBase::open(&dir)?;
-        fs::remove_dir_all(&dir)?;
 
         assert_eq!(index.pages.len(), 1);
         let meta = index.pages.values().next().unwrap();
@@ -1432,8 +1397,7 @@ mod tests {
 
     #[test]
     fn open_reports_duplicate_ids_across_files() -> anyhow::Result<()> {
-        let dir = temp_dir_path("dup-ids");
-        fs::create_dir_all(&dir)?;
+        let dir = TestDir::new();
         let page = |body: &str| {
             json!({
                 "uid": {"uuid": "shared"},
@@ -1448,7 +1412,6 @@ mod tests {
         fs::write(&b, serde_json::to_vec(&page("second"))?)?;
 
         let index = KnowledgeBase::open(&dir)?;
-        fs::remove_dir_all(&dir)?;
 
         assert_eq!(index.pages.len(), 1);
         let dupes = index.find_duplicate_ids();
@@ -1460,18 +1423,15 @@ mod tests {
 
     #[test]
     fn open_reports_no_duplicate_ids_for_unique_kb() -> anyhow::Result<()> {
-        let (dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "a"), ("p2", "Beta", &[], "b")]);
+        let (_dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "a"), ("p2", "Beta", &[], "b")]);
         assert!(index.find_duplicate_ids().is_empty());
-        fs::remove_dir_all(&dir).unwrap();
         Ok(())
     }
 
     #[test]
     fn load_page_nonexistent_id_errors() -> anyhow::Result<()> {
-        let dir = temp_dir_path("no-such-id");
-        fs::create_dir_all(&dir)?;
+        let dir = TestDir::new();
         let index = KnowledgeBase::open(&dir)?;
-        fs::remove_dir_all(&dir)?;
 
         let err = index.load_page("does-not-exist");
         assert!(err.is_err());
@@ -1481,13 +1441,11 @@ mod tests {
 
     #[test]
     fn load_page_missing_children_yields_empty_content() -> anyhow::Result<()> {
-        let dir = temp_dir_path("no-children");
-        fs::create_dir_all(&dir)?;
+        let dir = TestDir::new();
         let content = json!({"uid": {"uuid": "pg-1"}, "pageType": {"title": "T"}});
         fs::write(dir.join("pg-1.lepiter"), serde_json::to_vec(&content)?)?;
         let index = KnowledgeBase::open(&dir)?;
         let page = index.load_page("pg-1")?;
-        fs::remove_dir_all(&dir)?;
 
         assert!(page.content.is_empty());
         Ok(())
@@ -1495,7 +1453,7 @@ mod tests {
 
     #[test]
     fn build_backlinks_computes_reverse_index() {
-        let (dir, mut index) = make_kb_on_disk(&[
+        let (_dir, mut index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "see [[Beta]]"),
             ("p2", "Beta", &[], "links to [a](page:p1) and [[Gamma]]"),
             ("p3", "Gamma", &[], "no links here"),
@@ -1508,53 +1466,47 @@ mod tests {
         assert_eq!(index.backlinks_for("p2"), &["p1"]);
         // p3 ("Gamma") is linked to by p2 (via [[Gamma]])
         assert_eq!(index.backlinks_for("p3"), &["p2"]);
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn build_backlinks_excludes_self_links() {
-        let (dir, mut index) = make_kb_on_disk(&[("p1", "Alpha", &[], "see [[Alpha]]")]);
+        let (_dir, mut index) = make_kb_on_disk(&[("p1", "Alpha", &[], "see [[Alpha]]")]);
         index.build_backlinks();
         assert!(index.backlinks_for("p1").is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn backlinks_for_unknown_page_returns_empty() {
-        let (dir, mut index) = make_kb_on_disk(&[("p1", "Alpha", &[], "text")]);
+        let (_dir, mut index) = make_kb_on_disk(&[("p1", "Alpha", &[], "text")]);
         index.build_backlinks();
         assert!(index.backlinks_for("nonexistent").is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn build_backlinks_deduplicates_multiple_links() {
-        let (dir, mut index) = make_kb_on_disk(&[
+        let (_dir, mut index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "[[Beta]] and [[Beta]] again"),
             ("p2", "Beta", &[], "nothing"),
         ]);
         index.build_backlinks();
         // p1 links to p2 twice but should only appear once
         assert_eq!(index.backlinks_for("p2"), &["p1"]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn build_backlinks_sorted_by_title() {
-        let (dir, mut index) = make_kb_on_disk(&[
+        let (_dir, mut index) = make_kb_on_disk(&[
             ("p1", "Zebra", &[], "links to [[Target]]"),
             ("p2", "Alpha", &[], "links to [[Target]]"),
             ("p3", "Target", &[], "nothing"),
         ]);
         index.build_backlinks();
         assert_eq!(index.backlinks_for("p3"), &["p2", "p1"]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn tied_titles_sort_by_id_in_ids_and_backlinks() {
-        let (dir, mut index) = make_kb_on_disk(&[
+        let (_dir, mut index) = make_kb_on_disk(&[
             ("p5", "Same", &[], "[[Zebra]]"),
             ("p2", "same", &[], "[[Zebra]]"),
             ("p0", "Zebra", &[], "nothing"),
@@ -1572,7 +1524,6 @@ mod tests {
         );
         index.build_backlinks();
         assert_eq!(index.backlinks_for("p0"), &index.sorted_ids[..9]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1603,8 +1554,6 @@ mod tests {
         index.update_backlinks_for("p1");
         assert!(index.backlinks_for("p2").is_empty());
         assert_eq!(index.backlinks_for("p3"), &["p1"]);
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1633,8 +1582,6 @@ mod tests {
 
         index.update_backlinks_for("p1");
         assert_eq!(index.backlinks_for("p3"), &["p2"]);
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1661,8 +1608,6 @@ mod tests {
 
         index.update_backlinks_for("p1");
         assert_eq!(index.backlinks_for("p2"), &["p1"]);
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1686,8 +1631,6 @@ mod tests {
 
         index.update_backlinks_for("p1");
         assert!(index.backlinks_for("p1").is_empty());
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1716,14 +1659,11 @@ mod tests {
 
         index.update_backlinks_for("p1");
         assert_eq!(index.backlinks_for("p3"), &["p2", "p1"]);
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn register_page_adds_and_resorts() {
-        let dir = temp_dir_path("register");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new();
         let mut index = KnowledgeBase::open(&dir).unwrap();
         assert!(index.sorted_ids.is_empty());
 
@@ -1733,14 +1673,11 @@ mod tests {
         index.register_page(meta_with_title("beta2", "BETA"));
         assert_eq!(index.sorted_ids, vec!["alpha", "beta", "beta2", "gamma"]);
         assert!(index.pages.contains_key("beta"));
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn register_page_reregistration_no_duplicate() {
-        let dir = temp_dir_path("reregister");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new();
         let mut index = KnowledgeBase::open(&dir).unwrap();
 
         let meta = PageMeta {
@@ -1774,8 +1711,6 @@ mod tests {
         assert_eq!(index.sorted_ids[0], "dup");
         // The page data should reflect the updated title.
         assert_eq!(index.pages["dup"].title, "Renamed");
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn meta_with_title(id: &str, title: &str) -> PageMeta {
@@ -1793,8 +1728,7 @@ mod tests {
 
     #[test]
     fn register_page_title_change_updates_exact_title_index() {
-        let dir = temp_dir_path("title-index-rename");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new();
         let mut index = KnowledgeBase::open(&dir).unwrap();
 
         index.register_page(meta_with_title("pg", "Old Title"));
@@ -1813,14 +1747,11 @@ mod tests {
             index.resolve_page_id_by_title_exact("Old Title"),
             TitleResolution::NotFound
         );
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn register_page_duplicate_titles_resolve_ambiguous_via_index() {
-        let dir = temp_dir_path("title-index-dup");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new();
         let mut index = KnowledgeBase::open(&dir).unwrap();
 
         index.register_page(meta_with_title("p2", "Shared"));
@@ -1830,14 +1761,11 @@ mod tests {
             index.resolve_page_id_by_title_exact("shared"),
             TitleResolution::Ambiguous(vec!["p1".to_string(), "p2".to_string()])
         );
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn register_page_rename_out_of_shared_bucket_leaves_other_unique() {
-        let dir = temp_dir_path("title-index-shrink");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new();
         let mut index = KnowledgeBase::open(&dir).unwrap();
 
         index.register_page(meta_with_title("p1", "Shared"));
@@ -1854,13 +1782,11 @@ mod tests {
             index.resolve_page_id_by_title_exact("Renamed"),
             TitleResolution::Unique("p1".to_string())
         );
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn link_graph_ego_filters_by_page() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "see [[Beta]]"),
             ("p2", "Beta", &[], "see [[Gamma]]"),
             ("p3", "Gamma", &[], "nothing"),
@@ -1874,19 +1800,17 @@ mod tests {
             .collect();
         assert!(pairs.contains(&("p1", "p2")));
         assert!(pairs.contains(&("p2", "p3")));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn link_graph_ego_unconnected_page() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "see [[Beta]]"),
             ("p2", "Beta", &[], "nothing"),
             ("p3", "Gamma", &[], "nothing"),
         ]);
         let graph = index.build_link_graph();
         assert!(graph.ego("p3").is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // -----------------------------------------------------------------------
@@ -1895,7 +1819,7 @@ mod tests {
 
     #[test]
     fn analyze_links_detects_broken_links() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Page One", &[], "see [link](page:nonexistent) here"),
             ("p2", "Page Two", &[], "hello"),
         ]);
@@ -1904,7 +1828,6 @@ mod tests {
         assert_eq!(result.broken_links[0].source_id, "p1");
         assert_eq!(result.broken_links[0].target, "page:nonexistent");
         assert!(result.load_errors.is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1917,12 +1840,11 @@ mod tests {
         assert_eq!(result.load_errors.len(), 1);
         assert_eq!(result.load_errors[0].page_id, "p1");
         assert_eq!(result.load_errors[0].title, "Page One");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn analyze_links_skips_a_link_in_code_but_not_its_bare_twin() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             (
                 "p1",
                 "Page One",
@@ -1934,13 +1856,12 @@ mod tests {
         let result = index.analyze_links();
         assert_eq!(result.broken_links.len(), 1);
         assert!(result.edges.is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn make_kb_with_uuid(
         uuid: &str,
         pages: &[(&str, &str, &[&str], &str)],
-    ) -> (PathBuf, KnowledgeBaseIndex) {
+    ) -> (TestDir, KnowledgeBaseIndex) {
         let (dir, _) = make_kb_on_disk(pages);
         fs::write(
             dir.join("lepiter.properties"),
@@ -1953,7 +1874,7 @@ mod tests {
 
     #[test]
     fn a_gt_page_annotation_links_a_page_of_this_knowledge_base() {
-        let (dir, mut index) = make_kb_with_uuid(
+        let (_dir, mut index) = make_kb_with_uuid(
             "11111111-2222-3333-4444-555555555555",
             &[
                 (
@@ -1990,7 +1911,6 @@ mod tests {
         assert_eq!(index.backlinks_for("p2"), ["p1"]);
         index.update_backlinks_for("p1");
         assert_eq!(index.backlinks_for("p3"), ["p1"]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2008,7 +1928,7 @@ mod tests {
                 ("p2", "Other", &[], ""),
                 ("p3", "Here", &[], ""),
             ];
-            let (dir, index) = match uuid {
+            let (_dir, index) = match uuid {
                 Some(uuid) => make_kb_with_uuid(uuid, pages),
                 None => make_kb_on_disk(pages),
             };
@@ -2016,7 +1936,6 @@ mod tests {
             let targets: Vec<&str> = result.edges.iter().map(|e| e.target.as_str()).collect();
             assert_eq!(targets, ["p3"], "{db}");
             assert!(result.broken_links.is_empty());
-            fs::remove_dir_all(&dir).unwrap();
         }
     }
 
@@ -2026,7 +1945,7 @@ mod tests {
 
     #[test]
     fn orphan_ids_excludes_linked_pages() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Page One", &[], "see [link](page:p2) for more"),
             ("p2", "Page Two", &[], "target page"),
         ]);
@@ -2034,12 +1953,11 @@ mod tests {
         let orphans = index.orphan_ids(&result.linked_pages, None);
         // p2 is linked to by p1, so only p1 should be orphan.
         assert_eq!(orphans, vec!["p1"]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn orphan_ids_excludes_toc_page() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("toc", "Table of Contents", &[], "hello"),
             ("p1", "Page One", &[], "world"),
         ]);
@@ -2047,7 +1965,6 @@ mod tests {
         let orphans = index.orphan_ids(&result.linked_pages, Some("toc"));
         // toc excluded, only p1 should be orphan.
         assert_eq!(orphans, vec!["p1"]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // -----------------------------------------------------------------------
@@ -2062,15 +1979,14 @@ mod tests {
             &[("p1", "Alpha", &[], "body"), ("p2", "Beta", &[], "body")],
         ];
         for pages in cases {
-            let (dir, index) = make_kb_on_disk(pages);
+            let (_dir, index) = make_kb_on_disk(pages);
             assert!(index.find_duplicate_titles().is_empty(), "{pages:?}");
-            fs::remove_dir_all(&dir).unwrap();
         }
     }
 
     #[test]
     fn find_duplicate_titles_detects_exact_match() {
-        let (dir, index) =
+        let (_dir, index) =
             make_kb_on_disk(&[("p1", "Alpha", &[], "body"), ("p2", "Alpha", &[], "body")]);
         let dupes = index.find_duplicate_titles();
         assert_eq!(dupes.len(), 1);
@@ -2078,7 +1994,6 @@ mod tests {
         assert_eq!(dupes[0].page_ids.len(), 2);
         assert!(dupes[0].page_ids.contains(&"p1".to_string()));
         assert!(dupes[0].page_ids.contains(&"p2".to_string()));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2100,12 +2015,11 @@ mod tests {
             assert_eq!(dupes[0].title, "alpha");
             assert_eq!(dupes[0].page_ids.len(), 8);
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn find_duplicate_titles_multiple_groups() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "body"),
             ("p2", "Alpha", &[], "body"),
             ("p3", "Beta", &[], "body"),
@@ -2117,7 +2031,6 @@ mod tests {
         // sorted alphabetically
         assert_eq!(dupes[0].title, "Alpha");
         assert_eq!(dupes[1].title, "Beta");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // -----------------------------------------------------------------------
@@ -2126,13 +2039,12 @@ mod tests {
 
     #[test]
     fn find_missing_attachments_detects_missing_file() {
-        let (dir, index) =
+        let (_dir, index) =
             make_kb_on_disk(&[("p1", "Alpha", &[], "see [img](attachments/missing.png)")]);
         let missing = index.find_missing_attachments();
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].source_id, "p1");
         assert_eq!(missing[0].target, "attachments/missing.png");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2149,7 +2061,6 @@ mod tests {
         let missing = index.find_missing_attachments();
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].target, "attachments/gone.png");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2158,9 +2069,8 @@ mod tests {
             "no attachment refs",
             "see [link](page:p2) and [ext](https://example.com)",
         ] {
-            let (dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], body)]);
+            let (_dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], body)]);
             assert!(index.find_missing_attachments().is_empty(), "{body:?}");
-            fs::remove_dir_all(&dir).unwrap();
         }
     }
 
@@ -2170,7 +2080,7 @@ mod tests {
 
     #[test]
     fn analyze_all_combines_broken_links_and_missing_attachments() {
-        let (dir, index) = make_kb_on_disk(&[(
+        let (_dir, index) = make_kb_on_disk(&[(
             "p1",
             "Alpha",
             &[],
@@ -2181,12 +2091,11 @@ mod tests {
         assert_eq!(result.broken_links[0].target, "page:nonexistent");
         assert_eq!(result.missing_attachments.len(), 1);
         assert_eq!(result.missing_attachments[0].target, "attachments/gone.png");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn analyze_all_tracks_linked_pages() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "see [link](page:p2) here"),
             ("p2", "Beta", &[], "nothing"),
         ]);
@@ -2195,12 +2104,11 @@ mod tests {
         assert!(!result.linked_pages.contains("p1"));
         assert!(result.broken_links.is_empty());
         assert!(result.missing_attachments.is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn analyze_all_reports_missing_attachment_once_per_page() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "see [img](attachments/missing.png)"),
             (
                 "p2",
@@ -2220,12 +2128,11 @@ mod tests {
             reported,
             vec![("p1", "Alpha"), ("p2", "Beta"), ("p3", "Gamma")]
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn analyze_all_mixed_links_and_attachments() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             (
                 "p1",
                 "Alpha",
@@ -2248,7 +2155,6 @@ mod tests {
         assert_eq!(result.missing_attachments.len(), 1);
         assert_eq!(result.missing_attachments[0].source_id, "p1");
         assert!(result.load_errors.is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // -----------------------------------------------------------------------
@@ -2257,7 +2163,7 @@ mod tests {
 
     #[test]
     fn scan_all_pages_collects_edges_and_analysis() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "see [[Beta]]"),
             ("p2", "Beta", &[], "links to [a](page:p1) and [[Gamma]]"),
             ("p3", "Gamma", &[], "no links here"),
@@ -2278,31 +2184,28 @@ mod tests {
         assert!(result.linked_pages.contains("p2"));
         assert!(result.linked_pages.contains("p3"));
         assert!(result.broken_links.is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn scan_all_pages_edges_exclude_self_links() {
-        let (dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "see [[Alpha]]")]);
+        let (_dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "see [[Alpha]]")]);
         let result = index.scan_all_pages();
         assert!(result.edges.is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn scan_all_pages_edges_deduplicated() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "[[Beta]] and [[Beta]] again"),
             ("p2", "Beta", &[], "nothing"),
         ]);
         let result = index.scan_all_pages();
         assert_eq!(result.edges.len(), 1);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn scan_all_pages_mixed_edges_and_broken() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             (
                 "p1",
                 "Alpha",
@@ -2317,12 +2220,11 @@ mod tests {
         assert_eq!(result.edges[0].target, "p2");
         assert_eq!(result.broken_links.len(), 1);
         assert_eq!(result.broken_links[0].target, "page:nonexistent");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn scan_all_pages_wikilink_requires_exact_title_not_substring() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Guide", &[], "see [[Rust]]"),
             ("p2", "Rust Programming", &[], "nothing"),
         ]);
@@ -2336,24 +2238,22 @@ mod tests {
         assert_eq!(result.broken_links.len(), 1);
         assert_eq!(result.broken_links[0].source_id, "p1");
         assert_eq!(result.broken_links[0].target, "Rust");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn scan_all_pages_empty_kb() {
-        let (dir, index) = make_kb_on_disk(&[]);
+        let (_dir, index) = make_kb_on_disk(&[]);
         let result = index.scan_all_pages();
         assert!(result.edges.is_empty());
         assert!(result.broken_links.is_empty());
         assert!(result.linked_pages.is_empty());
         assert!(result.load_errors.is_empty());
         assert!(result.missing_attachments.is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn scan_all_pages_edges_match_build_link_graph() {
-        let (dir, index) = make_kb_on_disk(&[
+        let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "see [[Beta]]"),
             ("p2", "Beta", &[], "see [[Gamma]]"),
             ("p3", "Gamma", &[], "nothing"),
@@ -2365,6 +2265,5 @@ mod tests {
             assert_eq!(a.source, b.source);
             assert_eq!(a.target, b.target);
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

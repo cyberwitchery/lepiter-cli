@@ -36,6 +36,8 @@ mod inline;
 mod keybindings;
 mod plugins;
 mod render;
+#[cfg(test)]
+mod test_util;
 mod util;
 
 use std::cmp::Reverse;

@@ -1,9 +1,12 @@
 use std::collections::HashMap;
+use std::io::{self, Write};
 
 use anyhow::Result;
 use lepiter_core::{KnowledgeBaseIndex, PageMeta};
+use serde::Serialize;
 
 use super::format::truncate_chars;
+use super::output::{PageMetaJson, print, write_json};
 use super::{ArgSpec, open_kb, parse_args};
 
 const SPEC: ArgSpec<'static> = ArgSpec {
@@ -26,12 +29,10 @@ pub fn run_tags(args: Vec<String>) -> Result<()> {
 
     let index = open_kb(&args.kb_path(0))?;
 
-    match args.value("--for") {
-        Some(tag) => print_tag_pages(&index, tag, json, tsv),
-        None => print_tag_summary(&index, json, tsv),
-    }
-
-    Ok(())
+    print(|out| match args.value("--for") {
+        Some(tag) => write_tag_pages(out, &index, tag, json, tsv),
+        None => write_tag_summary(out, &index, json, tsv),
+    })
 }
 
 fn collect_tag_counts(index: &KnowledgeBaseIndex) -> Vec<(String, usize)> {
@@ -46,36 +47,54 @@ fn collect_tag_counts(index: &KnowledgeBaseIndex) -> Vec<(String, usize)> {
     sorted
 }
 
-fn print_tag_summary(index: &KnowledgeBaseIndex, json: bool, tsv: bool) {
+/// One tag, as `tags --json` prints it.
+#[derive(Serialize)]
+struct TagCountJson<'a> {
+    count: usize,
+    tag: &'a str,
+}
+
+fn write_tag_summary(
+    out: &mut impl Write,
+    index: &KnowledgeBaseIndex,
+    json: bool,
+    tsv: bool,
+) -> io::Result<()> {
     let tags = collect_tag_counts(index);
 
     if json {
-        let arr: Vec<serde_json::Value> = tags
+        let tags: Vec<TagCountJson> = tags
             .iter()
-            .map(|(tag, count)| serde_json::json!({ "tag": tag, "count": count }))
+            .map(|(tag, count)| TagCountJson { count: *count, tag })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&arr).unwrap());
-        return;
+        return write_json(out, &tags);
     }
 
     if tsv {
         for (tag, count) in &tags {
-            println!("{tag}\t{count}");
+            writeln!(out, "{tag}\t{count}")?;
         }
-        return;
+        return Ok(());
     }
 
-    println!("Tags ({} unique)", tags.len());
+    writeln!(out, "Tags ({} unique)", tags.len())?;
     if tags.is_empty() {
-        println!("  (none)");
+        writeln!(out, "  (none)")?;
     } else {
         for (tag, count) in &tags {
-            println!("  {count:>4}  {tag}");
+            writeln!(out, "  {count:>4}  {tag}")?;
         }
     }
+    Ok(())
 }
 
-fn print_tag_pages(index: &KnowledgeBaseIndex, tag: &str, json: bool, tsv: bool) {
+fn write_tag_pages(
+    out: &mut impl Write,
+    index: &KnowledgeBaseIndex,
+    tag: &str,
+    json: bool,
+    tsv: bool,
+) -> io::Result<()> {
     let needle = tag.to_lowercase();
     let pages: Vec<&PageMeta> = index
         .sorted_pages()
@@ -84,20 +103,20 @@ fn print_tag_pages(index: &KnowledgeBaseIndex, tag: &str, json: bool, tsv: bool)
         .collect();
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&pages).unwrap());
-        return;
+        let pages: Vec<PageMetaJson> = pages.into_iter().map(Into::into).collect();
+        return write_json(out, &pages);
     }
 
     if tsv {
         for meta in &pages {
-            println!("{}\t{}", meta.title, meta.id);
+            writeln!(out, "{}\t{}", meta.title, meta.id)?;
         }
-        return;
+        return Ok(());
     }
 
-    println!("Pages tagged \"{tag}\" ({})", pages.len());
+    writeln!(out, "Pages tagged \"{tag}\" ({})", pages.len())?;
     if pages.is_empty() {
-        println!("  (none)");
+        writeln!(out, "  (none)")?;
     } else {
         let title_width = pages
             .iter()
@@ -106,12 +125,14 @@ fn print_tag_pages(index: &KnowledgeBaseIndex, tag: &str, json: bool, tsv: bool)
             .unwrap_or(5)
             .clamp(5, 64);
         for meta in &pages {
-            println!(
+            writeln!(
+                out,
                 "  {:<width$}  {}",
                 truncate_chars(&meta.title, title_width),
                 meta.id,
                 width = title_width
-            );
+            )?;
         }
     }
+    Ok(())
 }

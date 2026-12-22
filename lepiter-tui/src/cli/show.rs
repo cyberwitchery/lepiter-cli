@@ -1,9 +1,11 @@
-use std::io::IsTerminal;
+use std::io::{self, IsTerminal, Write};
 
 use anyhow::{Context, Result, bail};
-use lepiter_core::{KnowledgeBaseIndex, LinkKind, LinkTargetKind, Node};
+use lepiter_core::{KnowledgeBaseIndex, LinkKind, LinkTargetKind, Node, Page};
 
 use super::format::render_page_pretty;
+use super::output::{print, write_json};
+use super::page_json::PageJson;
 use super::{ArgSpec, open_kb, parse_args, resolve_page_id_by_title};
 use crate::render::LinkTarget;
 
@@ -48,8 +50,7 @@ pub fn run_show(args: Vec<String>) -> Result<()> {
         let page = index
             .load_page(&page_id)
             .with_context(|| format!("failed to load page id `{page_id}`"))?;
-        println!("{}", serde_json::to_string_pretty(&page).unwrap());
-        return Ok(());
+        return print(|out| write_json(out, &PageJson::from(&page)));
     }
 
     print_page(&index, &page_id, args.has("--open-links"))
@@ -59,37 +60,42 @@ fn print_page(index: &KnowledgeBaseIndex, page_id: &str, show_links: bool) -> Re
     let page = index
         .load_page(page_id)
         .with_context(|| format!("failed to load page id `{page_id}`"))?;
+    let colored = io::stdout().is_terminal();
+    print(|out| {
+        write!(out, "{}", render_page_pretty(&page, colored))?;
+        if show_links {
+            write_links(out, index, &page)?;
+        }
+        Ok(())
+    })
+}
+
+fn write_links(out: &mut impl Write, index: &KnowledgeBaseIndex, page: &Page) -> io::Result<()> {
     let attachment_resolver = index.attachment_resolver();
-    let colored = std::io::stdout().is_terminal();
-    print!("{}", render_page_pretty(&page, colored));
-    if show_links {
-        let links = collect_page_links(&page.content);
-        println!();
-        println!("resolved links:");
-        if links.is_empty() {
-            println!("  <none>");
-        } else {
-            for (idx, link) in links.iter().enumerate() {
-                let (label, target) = (&link.label, &link.target);
-                let kind = match index.classify_link(link.kind, target) {
-                    LinkTargetKind::InternalPage(id) => format!("internal:{id}"),
-                    LinkTargetKind::AttachmentPath(_) => {
-                        match attachment_resolver.resolve(target) {
-                            Ok(resolved) => {
-                                let mut out = format!("attachment:{}", resolved.path.display());
-                                if !resolved.exists {
-                                    out.push_str(" (missing)");
-                                }
-                                out
-                            }
-                            Err(err) => format!("attachment-error:{err}"),
+    let links = collect_page_links(&page.content);
+    writeln!(out)?;
+    writeln!(out, "resolved links:")?;
+    if links.is_empty() {
+        writeln!(out, "  <none>")?;
+    } else {
+        for (idx, link) in links.iter().enumerate() {
+            let (label, target) = (&link.label, &link.target);
+            let kind = match index.classify_link(link.kind, target) {
+                LinkTargetKind::InternalPage(id) => format!("internal:{id}"),
+                LinkTargetKind::AttachmentPath(_) => match attachment_resolver.resolve(target) {
+                    Ok(resolved) => {
+                        let mut out = format!("attachment:{}", resolved.path.display());
+                        if !resolved.exists {
+                            out.push_str(" (missing)");
                         }
+                        out
                     }
-                    LinkTargetKind::ExternalUrl(url) => format!("external:{url}"),
-                    LinkTargetKind::Unknown(raw) => format!("unknown:{raw}"),
-                };
-                println!("  [{}] {} -> {}", idx + 1, label, kind);
-            }
+                    Err(err) => format!("attachment-error:{err}"),
+                },
+                LinkTargetKind::ExternalUrl(url) => format!("external:{url}"),
+                LinkTargetKind::Unknown(raw) => format!("unknown:{raw}"),
+            };
+            writeln!(out, "  [{}] {} -> {}", idx + 1, label, kind)?;
         }
     }
     Ok(())

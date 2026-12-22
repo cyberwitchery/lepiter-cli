@@ -1,5 +1,9 @@
+mod common;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
+
+use common::TestDir;
 
 /// Path to the test fixture corpus (7 pages with known content).
 fn fixtures_dir() -> PathBuf {
@@ -38,22 +42,9 @@ fn fixtures_path_str() -> String {
     fixtures_dir().display().to_string()
 }
 
-/// a directory no other test shares. `tempfile` picks the name: a timestamp
-/// cannot, because `SystemTime::now` ticks at microsecond granularity here, so
-/// two tests in the same process stamp the same value and collide. unlike the
-/// old helper this creates the directory, which both callers went on to do.
-fn unique_temp(tag: &str) -> PathBuf {
-    tempfile::Builder::new()
-        .prefix(&format!("lepiter-cli-{tag}-"))
-        .tempdir()
-        .expect("temp dir")
-        .keep()
-}
-
 /// a temp kb holding one page, one text snippet per entry.
-fn write_text_snippet_kb(tag: &str, id: &str, title: &str, snippets: &[&str]) -> PathBuf {
-    let root = unique_temp(tag);
-    std::fs::create_dir_all(&root).unwrap();
+fn write_text_snippet_kb(id: &str, title: &str, snippets: &[&str]) -> TestDir {
+    let root = TestDir::new();
     let page = serde_json::json!({
         "uid": { "uuid": id },
         "pageType": { "title": title },
@@ -473,7 +464,6 @@ mod search {
     #[test]
     fn full_text_snippet_holds_block_looking_prose_verbatim() {
         let root = write_text_snippet_kb(
-            "search-verbatim",
             "verbatim-page",
             "Verbatim Page",
             &["- looks like a list but is prose", "para one\n\npara two"],
@@ -494,8 +484,6 @@ mod search {
             snippet.contains("- looks like a list but is prose") && !snippet.contains('\\'),
             "snippet should hold the prose verbatim, got: {snippet}"
         );
-
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -664,7 +652,6 @@ mod show {
     #[test]
     fn plain_output_prints_block_looking_prose_verbatim() {
         let root = write_text_snippet_kb(
-            "show-verbatim",
             "verbatim-page",
             "Verbatim Page",
             &[
@@ -685,8 +672,6 @@ mod show {
             body,
             "- looks like a list but is prose\n\npara one\n\npara two\n\n\\newcommand{\\foo}{bar}\n"
         );
-
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -712,7 +697,6 @@ mod show {
     #[test]
     fn open_links_lists_an_images_target() {
         let root = write_text_snippet_kb(
-            "show-image-links",
             "image-links-page",
             "Image Links",
             &["see ![diagram](attachments/x.png) and [docs](https://docs.rs)"],
@@ -740,13 +724,11 @@ mod show {
         );
         assert!(!listed[0].contains("(missing)"), "{text}");
         assert_eq!(listed[1], "  [2] docs -> external:https://docs.rs");
-
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn open_links_resolves_a_wikilink_to_the_page_titled_as_written() {
-        let root = write_text_snippet_kb("show-padded", "padded-page", "Padded ", &["[[Padded ]]"]);
+        let root = write_text_snippet_kb("padded-page", "Padded ", &["[[Padded ]]"]);
 
         let out = run(&[
             "show",
@@ -764,8 +746,6 @@ mod show {
             listing.lines().collect::<Vec<_>>(),
             ["  [1] Padded -> internal:padded-page"]
         );
-
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1294,14 +1274,6 @@ mod check_properties {
     use super::*;
     use std::path::Path;
 
-    fn temp_kb(tag: &str) -> PathBuf {
-        tempfile::Builder::new()
-            .prefix(&format!("lepiter-cli-props-{tag}-"))
-            .tempdir()
-            .expect("temp dir")
-            .keep()
-    }
-
     fn write_page(dir: &Path, id: &str, title: &str, body: &str) {
         let page = serde_json::json!({
             "uid": { "uuid": id },
@@ -1324,7 +1296,7 @@ mod check_properties {
 
     #[test]
     fn corrupt_properties_warns_and_reports_no_false_orphan() {
-        let dir = temp_kb("corrupt");
+        let dir = TestDir::new();
         write_linked_pair(&dir);
         std::fs::write(dir.join("lepiter.properties"), b"{ not valid json").unwrap();
 
@@ -1345,12 +1317,11 @@ mod check_properties {
             out.status.success(),
             "a corrupt config alone must not make check exit nonzero"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn missing_properties_is_silent_with_no_false_orphan() {
-        let dir = temp_kb("missing");
+        let dir = TestDir::new();
         write_linked_pair(&dir);
 
         let out = run(&["check", "--json", dir.to_str().unwrap()]);
@@ -1366,12 +1337,11 @@ mod check_properties {
         );
         let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
         assert_eq!(json["orphan_pages"].as_array().unwrap().len(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn unreadable_properties_surfaces_an_error() {
-        let dir = temp_kb("unreadable");
+        let dir = TestDir::new();
         write_linked_pair(&dir);
         // A directory in place of the file makes the read fail with a non-NotFound error.
         std::fs::create_dir(dir.join("lepiter.properties")).unwrap();
@@ -1386,12 +1356,11 @@ mod check_properties {
             err.contains("failed to read") && err.contains("lepiter.properties"),
             "error should name the unreadable file, got: {err}"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn valid_toc_page_is_not_reported_as_orphan() {
-        let dir = temp_kb("valid-toc");
+        let dir = TestDir::new();
         write_page(
             &dir,
             "toc",
@@ -1422,7 +1391,6 @@ mod check_properties {
             !orphan_ids.contains(&"toc"),
             "the TOC page must be excluded from orphans, got: {orphan_ids:?}"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -1517,7 +1485,7 @@ mod import_export {
     // the round-trip must preserve the snippet `__type`
     #[test]
     fn export_then_import_preserves_code_snippet_type() {
-        let root = unique_temp("roundtrip");
+        let root = TestDir::new();
         let src_kb = root.join("src");
         let exported = root.join("exported");
         let dst_kb = root.join("dst");
@@ -1575,7 +1543,38 @@ mod import_export {
             .find(|i| i["__type"] == "robocoderMetamodelSnippet")
             .expect("robocoderMetamodelSnippet must survive the round-trip");
         assert_eq!(snippet["code"], "Metamodel new build");
+    }
+}
 
-        std::fs::remove_dir_all(&root).unwrap();
+// ---------------------------------------------------------------------------
+// closed pipes
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_reader_that_closed_the_pipe_ends_the_output_quietly() {
+    let kb = fixtures_path_str();
+    let commands: &[&[&str]] = &[
+        &["info", &kb],
+        &["info", "--detail", "--json", &kb],
+        &["list", &kb],
+        &["ids", &kb],
+        &["search", "a", &kb],
+        &["show", "--id", "fixture-page-alpha", &kb],
+        &["links", &kb],
+        &["links", "--dot", &kb],
+        &["tags", &kb],
+        &["check", &kb],
+    ];
+    for args in commands {
+        let open = run(args);
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = Command::new(bin_path())
+            .args(*args)
+            .stdout(writer)
+            .output()
+            .expect("failed to execute lepiter-cli");
+        assert_eq!(closed.status.code(), open.status.code(), "{args:?}");
+        assert_eq!(stderr(&closed), stderr(&open), "{args:?}");
     }
 }

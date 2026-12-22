@@ -1,6 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+
 use anyhow::{Result, bail};
 use lepiter_core::{KnowledgeBaseIndex, LinkEdge};
+use serde::Serialize;
 
+use super::output::{PageRefJson, print, title_or_id, write_json};
 use super::{ArgSpec, open_kb, parse_args, resolve_page_id_by_title};
 
 const SPEC: ArgSpec<'static> = ArgSpec {
@@ -39,92 +44,100 @@ pub fn run_links(args: Vec<String>) -> Result<()> {
         None => graph.edges.iter().collect(),
     };
 
-    if json {
-        print_links_json(&index, &edges, ego_page_id.as_deref());
-    } else if dot {
-        print_links_dot(&index, &edges);
-    } else {
-        print_links_text(&index, &edges, ego_page_id.as_deref());
-    }
-
-    Ok(())
+    print(|out| {
+        if json {
+            write_links_json(out, &index, &edges, ego_page_id.as_deref())
+        } else if dot {
+            write_links_dot(out, &index, &edges)
+        } else {
+            write_links_text(out, &index, &edges, ego_page_id.as_deref())
+        }
+    })
 }
 
-fn print_links_json(index: &KnowledgeBaseIndex, edges: &[&LinkEdge], ego_id: Option<&str>) {
-    use std::collections::BTreeSet;
+/// The link graph, as `links --json` prints it.
+#[derive(Serialize)]
+struct LinksJson<'a> {
+    edges: Vec<EdgeJson<'a>>,
+    nodes: Vec<PageRefJson<'a>>,
+}
 
-    let mut node_ids: BTreeSet<&str> = BTreeSet::new();
+#[derive(Serialize)]
+struct EdgeJson<'a> {
+    source: &'a str,
+    target: &'a str,
+}
+
+fn write_links_json(
+    out: &mut impl Write,
+    index: &KnowledgeBaseIndex,
+    edges: &[&LinkEdge],
+    ego_id: Option<&str>,
+) -> io::Result<()> {
+    let mut node_ids: BTreeSet<&str> = ego_id.into_iter().collect();
     for edge in edges {
         node_ids.insert(&edge.source);
         node_ids.insert(&edge.target);
     }
-    if let Some(id) = ego_id {
-        node_ids.insert(id);
-    }
 
-    let nodes: Vec<serde_json::Value> = node_ids
-        .iter()
-        .map(|id| {
-            let title = index.pages.get(*id).map(|m| m.title.as_str()).unwrap_or(id);
-            serde_json::json!({ "id": id, "title": title })
-        })
-        .collect();
-
-    let edge_values: Vec<serde_json::Value> = edges
-        .iter()
-        .map(|e| serde_json::json!({ "source": e.source, "target": e.target }))
-        .collect();
-
-    let obj = serde_json::json!({
-        "nodes": nodes,
-        "edges": edge_values,
-    });
-    println!("{}", serde_json::to_string_pretty(&obj).unwrap());
+    let json = LinksJson {
+        edges: edges
+            .iter()
+            .map(|edge| EdgeJson {
+                source: &edge.source,
+                target: &edge.target,
+            })
+            .collect(),
+        nodes: node_ids
+            .into_iter()
+            .map(|id| PageRefJson::new(index, id))
+            .collect(),
+    };
+    write_json(out, &json)
 }
 
-fn print_links_dot(index: &KnowledgeBaseIndex, edges: &[&LinkEdge]) {
-    fn dot_title(index: &KnowledgeBaseIndex, id: &str) -> String {
-        index
-            .pages
-            .get(id)
-            .map(|m| m.title.clone())
-            .unwrap_or_else(|| id.to_string())
-    }
-
+fn write_links_dot(
+    out: &mut impl Write,
+    index: &KnowledgeBaseIndex,
+    edges: &[&LinkEdge],
+) -> io::Result<()> {
     fn dot_escape(s: &str) -> String {
         s.replace('\\', "\\\\").replace('"', "\\\"")
     }
 
-    use std::collections::BTreeSet;
     let mut node_ids = BTreeSet::new();
     for edge in edges {
         node_ids.insert(&edge.source);
         node_ids.insert(&edge.target);
     }
 
-    println!("digraph links {{");
-    println!("  rankdir=LR;");
+    writeln!(out, "digraph links {{")?;
+    writeln!(out, "  rankdir=LR;")?;
     for id in &node_ids {
-        let title = dot_title(index, id);
-        println!(
+        writeln!(
+            out,
             "  \"{}\" [label=\"{}\"];",
             dot_escape(id),
-            dot_escape(&title)
-        );
+            dot_escape(title_or_id(index, id))
+        )?;
     }
     for edge in edges {
-        println!(
+        writeln!(
+            out,
             "  \"{}\" -> \"{}\";",
             dot_escape(&edge.source),
             dot_escape(&edge.target)
-        );
+        )?;
     }
-    println!("}}");
+    writeln!(out, "}}")
 }
 
-fn print_links_text(index: &KnowledgeBaseIndex, edges: &[&LinkEdge], ego_id: Option<&str>) {
-    use std::collections::{BTreeMap, BTreeSet};
-
+fn write_links_text(
+    out: &mut impl Write,
+    index: &KnowledgeBaseIndex,
+    edges: &[&LinkEdge],
+    ego_id: Option<&str>,
+) -> io::Result<()> {
     let mut in_degree: BTreeMap<&str, usize> = BTreeMap::new();
     let mut out_degree: BTreeMap<&str, usize> = BTreeMap::new();
     let mut connected: BTreeSet<&str> = BTreeSet::new();
@@ -142,25 +155,25 @@ fn print_links_text(index: &KnowledgeBaseIndex, edges: &[&LinkEdge], ego_id: Opt
         index.pages.len()
     };
 
-    println!(
+    writeln!(
+        out,
         "Link Graph{}",
-        ego_id.map_or(String::new(), |id| {
-            let title = index.pages.get(id).map(|m| m.title.as_str()).unwrap_or(id);
-            format!(" (ego: {title})")
-        })
-    );
-    println!("  pages: {total_pages}");
-    println!("  links: {}", edges.len());
+        ego_id.map_or(String::new(), |id| format!(
+            " (ego: {})",
+            title_or_id(index, id)
+        ))
+    )?;
+    writeln!(out, "  pages: {total_pages}")?;
+    writeln!(out, "  links: {}", edges.len())?;
 
     // Most linked-to pages (by in-degree), top 10.
     let mut by_in: Vec<(&str, usize)> = in_degree.iter().map(|(k, v)| (*k, *v)).collect();
     by_in.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| index.cmp_by_title(a.0, b.0)));
 
     if !by_in.is_empty() {
-        println!("\nMost Linked Pages:");
+        writeln!(out, "\nMost Linked Pages:")?;
         for (id, count) in by_in.iter().take(10) {
-            let title = index.pages.get(*id).map(|m| m.title.as_str()).unwrap_or(id);
-            println!("  {count:>4}  {title}");
+            writeln!(out, "  {count:>4}  {}", title_or_id(index, id))?;
         }
     }
 
@@ -173,11 +186,12 @@ fn print_links_text(index: &KnowledgeBaseIndex, edges: &[&LinkEdge], ego_id: Opt
             .map(String::as_str)
             .collect();
         if !isolated.is_empty() {
-            println!("\nIsolated Pages ({}):", isolated.len());
+            writeln!(out, "\nIsolated Pages ({}):", isolated.len())?;
             for id in &isolated {
-                let title = index.pages.get(*id).map(|m| m.title.as_str()).unwrap_or(id);
-                println!("  {title}");
+                writeln!(out, "  {}", title_or_id(index, id))?;
             }
         }
     }
+
+    Ok(())
 }

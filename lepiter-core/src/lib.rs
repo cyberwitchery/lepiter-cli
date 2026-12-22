@@ -40,6 +40,8 @@ mod inline_link;
 mod model;
 mod parse;
 mod render;
+#[cfg(test)]
+mod test_dir;
 mod time;
 mod util;
 

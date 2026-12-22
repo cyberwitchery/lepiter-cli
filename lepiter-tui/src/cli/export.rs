@@ -189,6 +189,7 @@ fn export_link_rewriter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{TestDir, write_page};
     use lepiter_core::{KnowledgeBase, rewrite_inline_links};
 
     #[test]
@@ -311,48 +312,28 @@ mod tests {
         assert!(!fm.contains("tags:"));
     }
 
-    fn make_test_kb(pages: &[(&str, &str)]) -> (std::path::PathBuf, KnowledgeBaseIndex) {
-        // `tempfile` picks the name: a timestamp cannot, because `SystemTime::now`
-        // ticks at microsecond granularity here, so two tests in the same process
-        // stamp the same value and share a directory.
-        let dir = tempfile::Builder::new()
-            .prefix("lepiter-export-test-")
-            .tempdir()
-            .expect("temp dir")
-            .keep();
-        std::fs::create_dir_all(&dir).unwrap();
-
+    fn make_test_kb(pages: &[(&str, &str)]) -> (TestDir, KnowledgeBaseIndex) {
+        let dir = TestDir::new();
         for (id, title) in pages {
-            let content = serde_json::json!({
-                "uid": {"uuid": id},
-                "pageType": {"title": title},
-                "children": {"items": []}
-            });
-            std::fs::write(
-                dir.join(format!("{id}.lepiter")),
-                serde_json::to_vec(&content).unwrap(),
-            )
-            .unwrap();
+            write_page(&dir, id, title, &[], serde_json::json!([]));
         }
-
         let index = KnowledgeBase::open(&dir).unwrap();
         (dir, index)
     }
 
     #[test]
     fn export_links_a_wikilink_to_the_page_titled_as_written() {
-        let (dir, index) = make_test_kb(&[("p1", "Twin"), ("p2", "Twin ")]);
+        let (_dir, index) = make_test_kb(&[("p1", "Twin"), ("p2", "Twin ")]);
         let nodes = [Node::Paragraph {
             text: "see [[Twin ]] and [[Twin]]".into(),
         }];
         let out = render_with_rewritten_links(&nodes, &index, &build_slug_map(&index));
         assert_eq!(out.trim_end(), "see [Twin](twin-2.md) and [Twin](twin.md)");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn build_slug_map_cross_slug_collision() {
-        let (dir, index) = make_test_kb(&[("p1", "Alpha"), ("p2", "Alpha"), ("p3", "Alpha-2")]);
+        let (_dir, index) = make_test_kb(&[("p1", "Alpha"), ("p2", "Alpha"), ("p3", "Alpha-2")]);
         let slugs = build_slug_map(&index);
 
         let mut values: Vec<&str> = slugs.values().map(|s| s.as_str()).collect();
@@ -369,7 +350,5 @@ mod tests {
         // "Alpha-2" base collides with the suffix-assigned "alpha-2", so it
         // gets bumped to "alpha-2-2"
         assert!(values.contains(&"alpha-2-2"));
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

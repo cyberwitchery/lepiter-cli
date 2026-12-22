@@ -622,23 +622,10 @@ fn collect_node_types_value(value: &Value, out: &mut HashMap<String, usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use anyhow::Result;
     use serde_json::json;
     use std::fs;
-    use std::path::PathBuf;
-
-    /// a file path in a directory no other test shares. `tempfile` picks the
-    /// directory name: a timestamp cannot, because `SystemTime::now` ticks at
-    /// microsecond granularity here, so two tests in the same process stamp the
-    /// same value and collide.
-    fn temp_file_path(name: &str) -> PathBuf {
-        tempfile::Builder::new()
-            .prefix("lepiter-core-")
-            .tempdir()
-            .expect("temp dir")
-            .keep()
-            .join(format!("{name}.lepiter"))
-    }
 
     #[test]
     fn parse_heading_detects_markdown_style() {
@@ -958,7 +945,8 @@ mod tests {
 
     #[test]
     fn collect_node_types_counts_nested_values() -> Result<()> {
-        let path = temp_file_path("types");
+        let dir = TestDir::new();
+        let path = dir.join("page.lepiter");
         let content = json!({
             "__type":"page",
             "children":{"__type":"snippets","items":[
@@ -968,7 +956,6 @@ mod tests {
         });
         fs::write(&path, serde_json::to_vec(&content)?)?;
         let counts = collect_node_types_in_file(&path)?;
-        fs::remove_file(&path)?;
 
         assert_eq!(counts.get("page"), Some(&1));
         assert_eq!(counts.get("textSnippet"), Some(&1));
@@ -978,7 +965,8 @@ mod tests {
 
     #[test]
     fn parse_page_meta_extracts_core_fields() -> Result<()> {
-        let path = temp_file_path("meta");
+        let dir = TestDir::new();
+        let path = dir.join("page.lepiter");
         let content = json!({
             "uid":{"uuid":"id-123"},
             "pageType":{"title":"Title"},
@@ -987,7 +975,6 @@ mod tests {
         });
         fs::write(&path, serde_json::to_vec(&content)?)?;
         let meta = parse_page_meta(&path)?;
-        fs::remove_file(&path)?;
 
         assert_eq!(meta.id, "id-123");
         assert_eq!(meta.title, "Title");
@@ -1001,11 +988,11 @@ mod tests {
 
     #[test]
     fn parse_page_meta_missing_uid_uses_empty_id() -> Result<()> {
-        let path = temp_file_path("no-uid");
+        let dir = TestDir::new();
+        let path = dir.join("page.lepiter");
         let content = json!({"pageType": {"title": "Some Title"}});
         fs::write(&path, serde_json::to_vec(&content)?)?;
         let meta = parse_page_meta(&path)?;
-        fs::remove_file(&path)?;
 
         assert!(meta.id.is_empty());
         assert_eq!(meta.title, "Some Title");
@@ -1014,11 +1001,11 @@ mod tests {
 
     #[test]
     fn parse_page_meta_missing_page_type_uses_empty_title() -> Result<()> {
-        let path = temp_file_path("no-pt");
+        let dir = TestDir::new();
+        let path = dir.join("page.lepiter");
         let content = json!({"uid": {"uuid": "abc-123"}});
         fs::write(&path, serde_json::to_vec(&content)?)?;
         let meta = parse_page_meta(&path)?;
-        fs::remove_file(&path)?;
 
         assert_eq!(meta.id, "abc-123");
         assert!(meta.title.is_empty());
@@ -1027,14 +1014,14 @@ mod tests {
 
     #[test]
     fn parse_page_meta_invalid_date_string_yields_none() -> Result<()> {
-        let path = temp_file_path("bad-date");
+        let dir = TestDir::new();
+        let path = dir.join("page.lepiter");
         let content = json!({
             "uid": {"uuid": "id-1"},
             "editTime": {"time": {"dateAndTimeString": "not-a-date"}}
         });
         fs::write(&path, serde_json::to_vec(&content)?)?;
         let meta = parse_page_meta(&path)?;
-        fs::remove_file(&path)?;
 
         assert!(meta.updated_at.is_none());
         Ok(())

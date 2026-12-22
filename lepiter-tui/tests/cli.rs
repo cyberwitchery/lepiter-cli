@@ -1546,6 +1546,21 @@ mod import_export {
     }
 }
 
+#[test]
+fn import_reports_the_pages_it_replaced() {
+    let dir = TestDir::new();
+    let md = dir.join("md");
+    let kb = dir.join("kb");
+    std::fs::create_dir(&md).unwrap();
+    std::fs::write(md.join("a.md"), "---\ntitle: \"A\"\nid: a\n---\n\nbody\n").unwrap();
+    let args = ["import", md.to_str().unwrap(), kb.to_str().unwrap()];
+
+    assert!(!stderr(&run(&args)).contains("replaced"));
+    let again = run(&args);
+    assert!(again.status.success());
+    assert!(stderr(&again).contains("1 of them replaced an existing page file"));
+}
+
 // ---------------------------------------------------------------------------
 // closed pipes
 // ---------------------------------------------------------------------------

@@ -34,6 +34,7 @@ mod edit;
 mod highlight;
 mod inline;
 mod keybindings;
+mod page_file;
 mod plugins;
 mod render;
 #[cfg(test)]
@@ -43,7 +44,6 @@ mod util;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +53,7 @@ use crate::edit::{
     render_edit_page, wrap_lines_with_cursor_and_highlight,
 };
 use crate::keybindings::KeyResult;
+use crate::page_file::{page_json, write_page};
 use crate::plugins::PluginManager;
 use crate::render::{
     RenderedPage, highlight_page_search, highlight_selected_link_markers, render_page,
@@ -320,40 +321,9 @@ impl App {
     fn create_page(&mut self, title: &str) {
         let page_uuid = uuid::Uuid::new_v4().to_string();
         let now = lepiter_core::Timestamp::now().to_rfc3339();
-        let raw = serde_json::json!({
-            "uid": { "uuid": &page_uuid },
-            "pageType": { "title": title },
-            "editTime": { "time": { "dateAndTimeString": &now } },
-            "children": {
-                "items": [
-                    { "__type": "textSnippet", "string": "" }
-                ]
-            }
-        });
-
+        let raw = page_json(&page_uuid, title, &[], Some(&now), Vec::new());
         let file_path = self.index.root().join(format!("{page_uuid}.lepiter"));
-        let bytes = match serde_json::to_vec_pretty(&raw) {
-            Ok(b) => b,
-            Err(err) => {
-                self.status = format!("failed to serialize page: {err:#}");
-                return;
-            }
-        };
-        let dir = self.index.root();
-        let tmp = match tempfile::NamedTempFile::new_in(dir) {
-            Ok(t) => t,
-            Err(err) => {
-                self.status = format!("failed to create temp file: {err:#}");
-                return;
-            }
-        };
-        if let Err(err) = (|| -> anyhow::Result<()> {
-            let mut tmp = tmp;
-            tmp.write_all(&bytes)?;
-            tmp.as_file().sync_all()?;
-            tmp.persist(&file_path)?;
-            Ok(())
-        })() {
+        if let Err(err) = write_page(&file_path, &raw) {
             self.status = format!("failed to write page: {err:#}");
             return;
         }

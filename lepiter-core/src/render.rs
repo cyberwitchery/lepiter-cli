@@ -6,7 +6,7 @@ use crate::model::{Node, Page};
 
 /// whether a render escapes block-looking line starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlockEscaping {
+pub(crate) enum BlockEscaping {
     /// for markdown `import` reads back; see [`escape_block_start`].
     Escape,
     /// for display; every line reaches the reader as the content has it.
@@ -32,7 +32,7 @@ pub fn render_nodes_to_text(nodes: &[Node]) -> String {
 /// substitutes the target; returning `None` leaves the link verbatim. A no-op
 /// rewriter with [`BlockEscaping::Verbatim`] reproduces
 /// [`render_nodes_to_text`] exactly.
-pub fn render_nodes_to_text_with(
+pub(crate) fn render_nodes_to_text_with(
     nodes: &[Node],
     rewrite: &mut impl FnMut(LinkKind, &str) -> Option<String>,
     escaping: BlockEscaping,
@@ -219,7 +219,7 @@ pub fn closes_fence(line: &str, open_len: usize) -> bool {
 
 /// prefixes `line` with a backslash if a line-oriented markdown reader would
 /// take it for the start of a block.
-pub fn escape_block_start(line: &str) -> String {
+pub(crate) fn escape_block_start(line: &str) -> String {
     if starts_block(line) {
         format!("\\{line}")
     } else {
@@ -228,7 +228,7 @@ pub fn escape_block_start(line: &str) -> String {
 }
 
 /// inverse of [`escape_block_start`].
-pub fn unescape_block_start(line: &str) -> String {
+pub(crate) fn unescape_block_start(line: &str) -> String {
     line.strip_prefix('\\').unwrap_or(line).to_string()
 }
 
@@ -248,12 +248,12 @@ fn starts_block(line: &str) -> bool {
 ///
 /// the markdown `import` reads such a line back as a link snippet, but only
 /// where it is a whole snippet on its own.
-pub fn is_standalone_link(line: &str) -> bool {
+pub(crate) fn is_standalone_link(line: &str) -> bool {
     whole_line_link(line).is_some()
 }
 
 /// the text and url of the [`Node::Link`] that `line` renders, if it is a standalone link.
-pub fn parse_standalone_link(line: &str) -> Option<(String, String)> {
+pub(crate) fn parse_standalone_link(line: &str) -> Option<(String, String)> {
     let link = whole_line_link(line)?;
     Some((unescape(link.label), unescape(link.target)))
 }

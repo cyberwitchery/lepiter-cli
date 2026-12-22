@@ -14,6 +14,8 @@ all notable changes to this project are documented in this file.
   `collect_snippet_types_in_file` counts a page's snippets by type
 - `lepiter-core`: `tokenize_inline` splits a snippet's text into links, code,
   `{{…}}` annotations, escapes and emphasis markers; `unescape` is public
+- `lepiter-core`: `page_to_markdown` and `MarkdownPage` write and read the
+  markdown of `export` and `import`
 
 ### deprecated
 - `lepiter-core`: `KnowledgeBase` (use `KnowledgeBaseIndex::open`),
@@ -35,6 +37,13 @@ all notable changes to this project are documented in this file.
   lists it and exits with 1. a corrupt one was only a warning, and an
   unreadable one stopped `check` and `info`
 - `info` reports index issues on stderr, as `check` does
+- `import` reads only the frontmatter `export` writes: one `key: value` a line,
+  `title` and `tags` in double quotes. it used to read more of yaml, and to drop
+  what it could not read with a warning; now such a file is an error naming the
+  line. the other files are still imported, and `import` exits with 1
+- **breaking**, `lepiter-core`: `render_nodes_to_text_with`, `BlockEscaping`,
+  `escape_block_start`, `unescape_block_start`, `is_standalone_link` and
+  `parse_standalone_link` are private; use `page_to_markdown` and `MarkdownPage`
 - `import` says how many of the pages it wrote replaced an existing file
 
 ### fixed

@@ -1,13 +1,9 @@
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write;
 use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use lepiter_core::{
-    BlockEscaping, KnowledgeBaseIndex, LinkKind, LinkTargetKind, Node, Page,
-    render_nodes_to_text_with,
-};
+use lepiter_core::{KnowledgeBaseIndex, LinkKind, LinkTargetKind, Page, page_to_markdown};
 
 use super::{ArgSpec, open_kb, parse_args};
 
@@ -51,10 +47,7 @@ pub fn run_export(args: Vec<String>) -> Result<()> {
         let slug = &slug_map[&meta.id];
         let path = out_dir.join(format!("{slug}.md"));
 
-        let frontmatter = build_frontmatter(&page);
-        let body = render_with_rewritten_links(&page.content, &index, &slug_map);
-
-        fs::write(&path, format!("{frontmatter}{body}"))
+        fs::write(&path, export_page(&page, &index, &slug_map))
             .with_context(|| format!("failed to write {}", path.display()))?;
         exported += 1;
     }
@@ -113,50 +106,8 @@ fn slugify(title: &str) -> String {
     }
 }
 
-pub(super) fn build_frontmatter(page: &Page) -> String {
-    let mut out = String::from("---\n");
-
-    out.push_str(&format!("title: {}\n", yaml_quote(&page.title)));
-    out.push_str(&format!("id: {}\n", page.id));
-
-    if !page.tags.is_empty() {
-        let quoted: Vec<String> = page.tags.iter().map(|t| yaml_quote(t)).collect();
-        out.push_str(&format!("tags: [{}]\n", quoted.join(", ")));
-    }
-
-    if let Some(updated) = &page.updated_at {
-        out.push_str(&format!("updated_at: {}\n", updated.to_rfc3339()));
-    }
-
-    out.push_str("---\n\n");
-    out
-}
-
-/// `s` as a yaml double-quoted scalar, with line breaks and unprintable characters escaped.
-fn yaml_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push(c),
-            '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}' => {
-                let _ = write!(out, "\\x{:02X}", c as u32);
-            }
-            '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}' => {
-                let _ = write!(out, "\\u{:04X}", c as u32);
-            }
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn render_with_rewritten_links(
-    nodes: &[Node],
+fn export_page(
+    page: &Page,
     index: &KnowledgeBaseIndex,
     slug_map: &HashMap<String, String>,
 ) -> String {
@@ -166,11 +117,7 @@ fn render_with_rewritten_links(
             _ => None,
         }
     };
-    render_nodes_to_text_with(
-        nodes,
-        &mut export_link_rewriter(resolve),
-        BlockEscaping::Escape,
-    )
+    page_to_markdown(page, &mut export_link_rewriter(resolve))
 }
 
 /// The export link policy, layered over the shared [`lepiter_core`] scanner:
@@ -242,76 +189,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn build_frontmatter_basic() {
-        let page = Page {
-            id: "abc-123".to_string(),
-            title: "Test Page".to_string(),
-            updated_at: None,
-            tags: vec!["rust".to_string(), "cli".to_string()],
-            content: Vec::new(),
-        };
-        let fm = build_frontmatter(&page);
-        assert_eq!(
-            fm,
-            "---\ntitle: \"Test Page\"\nid: abc-123\ntags: [\"rust\", \"cli\"]\n---\n\n"
-        );
-    }
-
-    #[test]
-    fn build_frontmatter_escapes_quotes() {
-        let page = Page {
-            id: "p1".to_string(),
-            title: "Page with \"quotes\"".to_string(),
-            updated_at: None,
-            tags: Vec::new(),
-            content: Vec::new(),
-        };
-        let fm = build_frontmatter(&page);
-        assert!(fm.contains("title: \"Page with \\\"quotes\\\"\""));
-    }
-
-    #[test]
-    fn build_frontmatter_escapes_line_breaks_and_unprintables() {
-        let cases = [
-            ("a\nb", r#""a\nb""#),
-            ("x\n---\ny", r#""x\n---\ny""#),
-            ("a\rb", r#""a\x0Db""#),
-            ("bel\u{7}\u{0}", r#""bel\x07\x00""#),
-            ("\u{7f}\u{85}\u{9f}", r#""\x7F\x85\x9F""#),
-            ("\u{2028}\u{2029}", r#""\u2028\u2029""#),
-            ("\u{feff}\u{fffe}\u{ffff}", r#""\uFEFF\uFFFE\uFFFF""#),
-        ];
-        for (title, quoted) in cases {
-            let page = Page {
-                id: "p1".to_string(),
-                title: title.to_string(),
-                updated_at: None,
-                tags: vec![title.to_string()],
-                content: Vec::new(),
-            };
-            let fm = build_frontmatter(&page);
-            assert_eq!(
-                fm,
-                format!("---\ntitle: {quoted}\nid: p1\ntags: [{quoted}]\n---\n\n"),
-                "{title:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn build_frontmatter_omits_empty_tags() {
-        let page = Page {
-            id: "p1".to_string(),
-            title: "No Tags".to_string(),
-            updated_at: None,
-            tags: Vec::new(),
-            content: Vec::new(),
-        };
-        let fm = build_frontmatter(&page);
-        assert!(!fm.contains("tags:"));
-    }
-
     fn make_test_kb(pages: &[(&str, &str)]) -> (TestDir, KnowledgeBaseIndex) {
         let dir = TestDir::new();
         for (id, title) in pages {
@@ -324,11 +201,19 @@ mod tests {
     #[test]
     fn export_links_a_wikilink_to_the_page_titled_as_written() {
         let (_dir, index) = make_test_kb(&[("p1", "Twin"), ("p2", "Twin ")]);
-        let nodes = [Node::Paragraph {
-            text: "see [[Twin ]] and [[Twin]]".into(),
-        }];
-        let out = render_with_rewritten_links(&nodes, &index, &build_slug_map(&index));
-        assert_eq!(out.trim_end(), "see [Twin](twin-2.md) and [Twin](twin.md)");
+        let page = Page {
+            id: "p3".into(),
+            title: "Links".into(),
+            updated_at: None,
+            tags: Vec::new(),
+            content: vec![lepiter_core::Node::Paragraph {
+                text: "see [[Twin ]] and [[Twin]]".into(),
+            }],
+        };
+        assert_eq!(
+            export_page(&page, &index, &build_slug_map(&index)),
+            "---\ntitle: \"Links\"\nid: p3\n---\n\nsee [Twin](twin-2.md) and [Twin](twin.md)\n\n"
+        );
     }
 
     #[test]

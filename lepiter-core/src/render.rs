@@ -1,4 +1,4 @@
-use crate::inline_link::{
+use crate::inline::{
     LinkKind, escape, is_escaped, past_backtick_run, push_link, rewrite_inline_links, unescape,
     whole_line_link,
 };

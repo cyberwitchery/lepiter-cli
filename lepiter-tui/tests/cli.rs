@@ -675,6 +675,37 @@ mod show {
     }
 
     #[test]
+    fn open_links_and_links_agree_on_annotations() {
+        let dir = write_text_snippet_kb(
+            "11111111-1111-1111-1111-111111111111",
+            "Page A",
+            &[
+                "x {{gtPage:T [[Page B]] }} y",
+                "`{{gtPage:Page B}}`",
+                "[[Page A]]",
+            ],
+        );
+        let kb = dir.to_str().unwrap();
+        let links = run(&["links", kb]);
+        assert!(links.status.success(), "{}", stderr(&links));
+        assert!(!stdout(&links).contains("Page B"), "{}", stdout(&links));
+        let shown = run(&[
+            "show",
+            "--open-links",
+            "--id",
+            "11111111-1111-1111-1111-111111111111",
+            kb,
+        ]);
+        assert!(shown.status.success(), "{}", stderr(&shown));
+        let listed = stdout(&shown);
+        let (_, listed) = listed
+            .split_once("resolved links:\n")
+            .expect("expected a resolved links section");
+        assert!(listed.contains("Page A"), "{listed}");
+        assert!(!listed.contains("Page B"), "{listed}");
+    }
+
+    #[test]
     fn open_links_shows_resolved_links() {
         let out = run(&[
             "show",

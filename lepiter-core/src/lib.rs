@@ -36,7 +36,7 @@
 //! ```
 
 mod index;
-mod inline_link;
+mod inline;
 mod model;
 mod parse;
 mod properties;
@@ -56,9 +56,10 @@ pub use index::{
     BrokenLink, DuplicateId, DuplicateTitle, KnowledgeBaseIndex, LinkAnalysisResult, LinkEdge,
     LinkGraph, MissingAttachment, PageLoadError,
 };
-pub use inline_link::{
-    InlineLink, InlineLinks, LinkKind, code_block_at, code_span_at, past_backtick_run,
-    rewrite_inline_links, scan_inline_links,
+pub use inline::{
+    InlineKind, InlineLink, InlineLinks, InlineToken, InlineTokens, LinkKind, code_block_at,
+    code_span_at, past_backtick_run, rewrite_inline_links, scan_inline_links, tokenize_inline,
+    unescape,
 };
 pub use model::{
     AttachmentError, AttachmentResolver, LinkTargetKind, Node, Page, PageId, PageMeta, ParseIssue,

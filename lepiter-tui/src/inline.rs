@@ -5,13 +5,11 @@
 //! this module provides a single parser that produces [`InlineElement`]s,
 //! which each renderer converts to its own output format.
 //!
-//! links are located by [`lepiter_core::scan_inline_links`], the scanner every
-//! other caller resolves link targets through; this module parses only the
-//! styling that scanner does not describe.
+//! [`lepiter_core::tokenize_inline`] finds the links, code, annotations and
+//! escapes, as it does for every other caller; this module only pairs the
+//! asterisk runs up into emphasis.
 
-use std::ops::Range;
-
-use lepiter_core::{LinkKind, code_block_at, code_span_at, scan_inline_links};
+use lepiter_core::{InlineKind, InlineToken, LinkKind, tokenize_inline, unescape};
 
 /// a parsed fragment of inline markdown.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,281 +37,94 @@ pub enum InlineElement {
 /// `[text](url)`, `![alt](target)`, `[[wiki-link]]`, and `{{annotation}}`
 /// syntax.
 ///
-/// link syntax is whatever [`scan_inline_links`] accepts, and targets are
-/// reported as it reports them: never blank, and trimmed unless written as
-/// `<target>`. a link inside a `{{annotation}}` stays part of the annotation.
-/// emphasis markers and links inside a code span are literal text; annotations
-/// are still recognised there.
-///
-/// an image is a `[label](target)` link marked by a leading `!`, so every link
-/// rule applies to it; the `!` is literal text when an odd run of backslashes
-/// precedes it or when a `[[wiki-link]]` follows.
-///
-/// code spans are delimited by [`code_span_at`], so a span can contain a
-/// shorter run, and an opening run with no closer is literal text. a code block
-/// is delimited by [`code_block_at`]: its ` ``` ` are hidden like a span's
-/// backticks, and one that never closes is code to the end of the text. content
-/// is taken verbatim: no leading or trailing space is stripped.
+/// links, code and annotations are what [`tokenize_inline`] says they are, and
+/// link targets are reported as it reports them: never blank, and trimmed unless
+/// written as `<target>`. markers, links and annotations inside code are literal
+/// text, and code is taken verbatim, no leading or trailing space stripped.
 ///
 /// `***`, `**` and `*` open bold-and-italic, bold, and italic, each only when a
-/// run of the same length closes it later, outside any code span, link, or
-/// annotation; a run with no such closer is literal text, as is any run of four
-/// or more asterisks. a run followed by whitespace cannot open and one preceded
-/// by whitespace cannot close, so a lone `*` in prose stays literal.
+/// run of the same length closes it later; a run with no such closer is literal
+/// text, as is any run of four or more asterisks. a run followed by whitespace
+/// cannot open and one preceded by whitespace cannot close, so a lone `*` in
+/// prose stays literal.
 ///
-/// outside a code span, a backslash before an ascii punctuation character makes
-/// that character literal and is itself dropped; before anything else, and at
-/// the end of the text, a backslash is ordinary prose. inside a code span both
-/// characters are kept. a markdown link's label and an image's alt follow the
-/// same rule; targets, wiki-link text and `{{annotation}}` bodies are reported
-/// as the scanner slices them, so an escape inside one keeps its backslash.
+/// a backslash before an ascii punctuation character makes that character
+/// literal and is itself dropped, in prose, a markdown link's label and an
+/// image's alt. targets, wiki-link text and `{{annotation}}` bodies are reported
+/// as written, so an escape inside one keeps its backslash.
 pub fn parse_inline(text: &str) -> Vec<InlineElement> {
-    let chars = text.chars().collect::<Vec<_>>();
-    let byte_at = byte_offsets(&chars);
-    let scanned = scan_inline_links(text).collect::<Vec<_>>();
-    let link_ranges = scanned
-        .iter()
-        .map(|link| link.range.clone())
-        .collect::<Vec<_>>();
-    let mut links = scanned.into_iter().peekable();
-    let closes = annotation_closes(text, &chars);
-    let mut closers = None;
-    let mut i = 0usize;
+    let tokens = tokenize_inline(text).collect::<Vec<_>>();
+    let closers = last_closers(text, &tokens);
+    let mut emphasis = Emphasis::default();
     let mut out = Vec::new();
     let mut buf = String::new();
-    let mut emphasis = Emphasis::default();
-    let mut code: Option<CodeSpan> = None;
 
-    let flush = |out: &mut Vec<InlineElement>, buf: &mut String, bold, italic, code| {
-        if !buf.is_empty() {
-            out.push(InlineElement::Styled {
-                text: std::mem::take(buf),
-                bold,
-                italic,
-                code,
-            });
-        }
-    };
-
-    while i < chars.len() {
-        let (bold, italic) = emphasis.styles();
-
-        // backslash escapes, inert inside a code span
-        if code.is_none()
-            && let Some(escaped) = escaped_char(&chars, i)
-        {
-            buf.push(escaped);
-            i += 2;
-            continue;
-        }
-
-        // annotations: {{...}}
-        let limit = code.map_or(chars.len(), |span| span.close_at);
-        if let Some(end) = annotation_end(&chars, &closes, i, limit) {
-            flush(&mut out, &mut buf, bold, italic, code.is_some());
-            let annotation = chars[i..end].iter().collect::<String>();
-            out.push(InlineElement::Annotation { text: annotation });
-            i = end;
-            continue;
-        }
-
-        // emphasis: runs of one to three asterisks, each closed by an equal run
-        if code.is_none() && chars[i] == '*' {
-            let run = marker_run(&chars, i);
-            let open = emphasis.is_open(run);
-            let delimits = if open {
-                can_close(&chars, i)
-            } else {
-                emphasis.is_marker(run)
-                    && can_open(&chars, i, run)
-                    && closers.get_or_insert_with(|| {
-                        last_closers(text, &chars, &byte_at, &closes, &link_ranges, i + run)
-                    })[run - 1]
-                        .is_some_and(|at| at > i)
-            };
-            if delimits {
-                flush(&mut out, &mut buf, bold, italic, false);
-                emphasis.toggle(run);
-            } else {
-                buf.extend(&chars[i..i + run]);
+    for token in tokens {
+        let at = token.range.start;
+        let source = &text[token.range];
+        let element = match token.kind {
+            InlineKind::Text => {
+                buf.push_str(source);
+                continue;
             }
-            i += run;
-            continue;
-        }
-
-        // code: a ``` block, or a run of n backticks closed by the next run of exactly n
-        if chars[i] == '`' {
-            if let Some(span) = code {
-                if i == span.close_at {
-                    flush(&mut out, &mut buf, bold, italic, true);
-                    code = None;
-                    i += span.close_len;
-                    continue;
-                }
-            } else {
-                let start = byte_at[i];
-                let opened = match code_block_at(text, start) {
-                    Some(block) if text[start + 3..block.end].ends_with("```") => {
-                        Some((3, block.end - 3))
-                    }
-                    Some(block) => Some((3, block.end)),
-                    None => code_span_at(text, start).map(|span| {
-                        let run = backtick_run(&chars, i);
-                        (run, span.end - run)
-                    }),
+            InlineKind::Escape => {
+                buf.push_str(&source[1..]);
+                continue;
+            }
+            InlineKind::Asterisks => {
+                let run = source.len();
+                let delimits = if emphasis.is_open(run) {
+                    can_close(text, at)
+                } else {
+                    can_open(text, at + run)
+                        && closers
+                            .get(run - 1)
+                            .is_some_and(|last| last.is_some_and(|last| last > at))
                 };
-                match opened {
-                    Some((len, close)) => {
-                        flush(&mut out, &mut buf, bold, italic, false);
-                        code = Some(CodeSpan {
-                            close_at: char_at(&byte_at, close),
-                            close_len: len,
-                        });
-                        i += len;
-                    }
-                    None => {
-                        let run = backtick_run(&chars, i);
-                        buf.extend(&chars[i..i + run]);
-                        i += run;
-                    }
+                if delimits {
+                    emphasis.flush(&mut out, &mut buf);
+                    emphasis.toggle(run);
+                } else {
+                    buf.push_str(source);
                 }
                 continue;
             }
-        }
-
-        // links: [[wiki]] or [text](url), and ![alt](target) images
-        let marked = chars[i] == '!' && chars.get(i + 1) == Some(&'[') && !is_escaped(&chars, i);
-        if chars[i] == '[' || marked {
-            let start = if marked { i + 1 } else { i };
-            // an annotation can consume a link, so drop any the walk has passed.
-            while links
-                .peek()
-                .is_some_and(|link| link.range.start < byte_at[start])
-            {
-                links.next();
-            }
-            if let Some(link) = links.next_if(|link| link.range.start == byte_at[start]) {
-                let image = marked && link.kind == LinkKind::Markdown;
-                if marked && !image {
-                    buf.push('!');
+            InlineKind::Annotation => InlineElement::Annotation {
+                text: source.to_string(),
+            },
+            InlineKind::Code(code) => {
+                emphasis.flush(&mut out, &mut buf);
+                if !code.is_empty() {
+                    let (bold, italic) = emphasis.styles();
+                    out.push(InlineElement::Styled {
+                        text: text[code].to_string(),
+                        bold,
+                        italic,
+                        code: true,
+                    });
                 }
-                flush(&mut out, &mut buf, bold, italic, code.is_some());
-                out.push(match link.kind {
-                    LinkKind::Wiki => InlineElement::WikiLink {
-                        text: link.target.to_string(),
-                        name: link.name.to_string(),
-                    },
-                    LinkKind::Markdown if image => InlineElement::Image {
-                        alt: unescape(link.label),
-                        target: link.target.to_string(),
-                    },
-                    LinkKind::Markdown => InlineElement::Link {
-                        label: unescape(link.label),
-                        target: link.target.to_string(),
-                    },
-                });
-                i = start + text[link.range].chars().count();
                 continue;
             }
-        }
-
-        buf.push(chars[i]);
-        i += 1;
-    }
-
-    let (bold, italic) = emphasis.styles();
-    flush(&mut out, &mut buf, bold, italic, code.is_some());
-    out
-}
-
-/// where an open code span ends, in char indices.
-#[derive(Clone, Copy)]
-struct CodeSpan {
-    close_at: usize,
-    close_len: usize,
-}
-
-/// length of the backtick run starting at `start`.
-fn backtick_run(chars: &[char], start: usize) -> usize {
-    chars[start..].iter().take_while(|c| **c == '`').count()
-}
-
-/// index of the char starting at byte `offset`, or of the first one after it.
-fn char_at(byte_at: &[usize], offset: usize) -> usize {
-    byte_at.partition_point(|at| *at < offset)
-}
-
-/// the first `}}` at or after each char, or the text's length; empty when no
-/// `{{` opens an annotation.
-fn annotation_closes(text: &str, chars: &[char]) -> Vec<usize> {
-    if !text.contains("{{") {
-        return Vec::new();
-    }
-    let n = chars.len();
-    let mut closes = vec![n; n + 1];
-    for i in (0..n.saturating_sub(1)).rev() {
-        closes[i] = if chars[i] == '}' && chars[i + 1] == '}' {
-            i
-        } else {
-            closes[i + 1]
+            InlineKind::Link { link, image } => match link.kind {
+                LinkKind::Wiki => InlineElement::WikiLink {
+                    text: link.target.to_string(),
+                    name: link.name.to_string(),
+                },
+                LinkKind::Markdown if image => InlineElement::Image {
+                    alt: unescape(link.label),
+                    target: link.target.to_string(),
+                },
+                LinkKind::Markdown => InlineElement::Link {
+                    label: unescape(link.label),
+                    target: link.target.to_string(),
+                },
+            },
         };
+        emphasis.flush(&mut out, &mut buf);
+        out.push(element);
     }
-    closes
-}
-
-/// end of the `{{...}}` annotation opening at `start`, if it closes before
-/// `limit`.
-fn annotation_end(chars: &[char], closes: &[usize], start: usize, limit: usize) -> Option<usize> {
-    if start + 1 >= chars.len() || chars[start] != '{' || chars[start + 1] != '{' {
-        return None;
-    }
-    let close = closes[start + 2];
-    (close + 1 < limit).then_some(close + 2)
-}
-
-/// the character a backslash escape at `start` makes literal, if it is one.
-fn escaped_char(chars: &[char], start: usize) -> Option<char> {
-    if chars[start] != '\\' {
-        return None;
-    }
-    chars
-        .get(start + 1)
-        .copied()
-        .filter(char::is_ascii_punctuation)
-}
-
-/// `text` with its escapes resolved, by the rule the prose walk applies.
-fn unescape(text: &str) -> String {
-    if !text.contains('\\') {
-        return text.to_string();
-    }
-    let chars = text.chars().collect::<Vec<_>>();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < chars.len() {
-        match escaped_char(&chars, i) {
-            Some(escaped) => {
-                out.push(escaped);
-                i += 2;
-            }
-            None => {
-                out.push(chars[i]);
-                i += 1;
-            }
-        }
-    }
+    emphasis.flush(&mut out, &mut buf);
     out
-}
-
-/// whether an odd run of backslashes precedes `start`.
-fn is_escaped(chars: &[char], start: usize) -> bool {
-    let run = chars[..start].iter().rev().take_while(|c| **c == '\\');
-    run.count() % 2 == 1
-}
-
-/// length of the asterisk run starting at `start`.
-fn marker_run(chars: &[char], start: usize) -> usize {
-    chars[start..].iter().take_while(|c| **c == '*').count()
 }
 
 /// which emphasis runs are open, indexed by run length minus one.
@@ -321,13 +132,8 @@ fn marker_run(chars: &[char], start: usize) -> usize {
 struct Emphasis([bool; 3]);
 
 impl Emphasis {
-    /// whether a run of `len` asterisks is an emphasis marker at all.
-    fn is_marker(&self, len: usize) -> bool {
-        (1..=self.0.len()).contains(&len)
-    }
-
     fn is_open(&self, len: usize) -> bool {
-        self.is_marker(len) && self.0[len - 1]
+        self.0.get(len - 1) == Some(&true)
     }
 
     fn toggle(&mut self, len: usize) {
@@ -339,80 +145,55 @@ impl Emphasis {
         let [italic, bold, both] = self.0;
         (bold || both, italic || both)
     }
+
+    /// moves the text gathered in `buf` to `out`, in the current style.
+    fn flush(&self, out: &mut Vec<InlineElement>, buf: &mut String) {
+        if !buf.is_empty() {
+            let (bold, italic) = self.styles();
+            out.push(InlineElement::Styled {
+                text: std::mem::take(buf),
+                bold,
+                italic,
+                code: false,
+            });
+        }
+    }
 }
 
-/// whether the `len`-char marker at `start` is followed by text, so it can open.
-fn can_open(chars: &[char], start: usize, len: usize) -> bool {
-    chars.get(start + len).is_some_and(|c| !c.is_whitespace())
+/// whether the marker ending at byte `end` is followed by text, so it can open.
+fn can_open(text: &str, end: usize) -> bool {
+    text[end..]
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace())
 }
 
-/// whether the marker at `start` is preceded by text, so it can close.
-fn can_close(chars: &[char], start: usize) -> bool {
-    start > 0 && !chars[start - 1].is_whitespace()
+/// whether the marker at byte `start` is preceded by text, so it can close.
+fn can_close(text: &str, start: usize) -> bool {
+    text[..start]
+        .chars()
+        .next_back()
+        .is_some_and(|c| !c.is_whitespace())
 }
 
-/// start of the last run of one, two and three asterisks that can close
-/// emphasis from `from` on, skipping what a code span, link, or annotation consumes.
-fn last_closers(
-    text: &str,
-    chars: &[char],
-    byte_at: &[usize],
-    closes: &[usize],
-    link_ranges: &[Range<usize>],
-    from: usize,
-) -> [Option<usize>; 3] {
+/// start of the last run of one, two and three asterisks that can close emphasis.
+fn last_closers(text: &str, tokens: &[InlineToken<'_>]) -> [Option<usize>; 3] {
     let mut last = [None; 3];
-    let mut links = link_ranges.iter().peekable();
-    let mut i = from;
-    while i < chars.len() {
-        if escaped_char(chars, i).is_some() {
-            i += 2;
-            continue;
+    for token in tokens {
+        if token.kind == InlineKind::Asterisks
+            && let Some(slot) = last.get_mut(token.range.len() - 1)
+            && can_close(text, token.range.start)
+        {
+            *slot = Some(token.range.start);
         }
-        if let Some(end) = annotation_end(chars, closes, i, chars.len()) {
-            i = end;
-            continue;
-        }
-        if chars[i] == '`' {
-            i = match code_block_at(text, byte_at[i]).or_else(|| code_span_at(text, byte_at[i])) {
-                Some(code) => char_at(byte_at, code.end),
-                None => i + backtick_run(chars, i),
-            };
-            continue;
-        }
-        while links.next_if(|range| range.start < byte_at[i]).is_some() {}
-        if let Some(range) = links.next_if(|range| range.start == byte_at[i]) {
-            i = byte_at.partition_point(|offset| *offset < range.end);
-            continue;
-        }
-        if chars[i] == '*' {
-            let run = marker_run(chars, i);
-            if run <= last.len() && can_close(chars, i) {
-                last[run - 1] = Some(i);
-            }
-            i += run;
-            continue;
-        }
-        i += 1;
     }
     last
-}
-
-/// byte offset of each char, plus the end of the text.
-fn byte_offsets(chars: &[char]) -> Vec<usize> {
-    let mut offsets = Vec::with_capacity(chars.len() + 1);
-    let mut offset = 0usize;
-    for c in chars {
-        offsets.push(offset);
-        offset += c.len_utf8();
-    }
-    offsets.push(offset);
-    offsets
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lepiter_core::scan_inline_links;
 
     #[test]
     fn plain_text() {
@@ -994,7 +775,7 @@ mod tests {
                 text: "{{see [a](b)}}".into(),
             }]
         );
-        assert_eq!(scanner_targets("{{see [a](b)}}").len(), 1);
+        assert_eq!(scanner_targets("{{see [a](b)}}"), []);
     }
 
     #[test]
@@ -1251,7 +1032,7 @@ mod tests {
     #[test]
     fn corpus_targets_match_the_core_scanner() {
         let alphabet = [
-            '[', ']', '(', ')', '!', 'a', ' ', '*', '`', 'b', '\u{e9}', '\\',
+            "[", "]", "(", ")", "!", "a", " ", "*", "`", "b", "\u{e9}", "\\", "{{", "}}",
         ];
         let mut state = 0x2545_f491_4f6c_dd1d_u64;
         let mut next = || {
@@ -1263,13 +1044,13 @@ mod tests {
         let mut link_bearing = 0usize;
         let mut span_bearing = 0usize;
         let mut escape_bearing = 0usize;
-        for _ in 0..40_000 {
+        let mut annotation_bearing = 0usize;
+        for _ in 0..80_000 {
             let len = 3 + (next() % 16) as usize;
             let text = (0..len)
                 .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
                 .collect::<String>();
-            let chars = text.chars().collect::<Vec<_>>();
-            if (0..chars.len()).any(|i| escaped_char(&chars, i).is_some()) {
+            if tokenize_inline(&text).any(|token| token.kind == InlineKind::Escape) {
                 escape_bearing += 1;
             }
             let scanner = scanner_targets(&text);
@@ -1277,6 +1058,12 @@ mod tests {
                 link_bearing += 1;
             }
             let elements = parse_inline(&text);
+            if elements
+                .iter()
+                .any(|element| matches!(element, InlineElement::Annotation { .. }))
+            {
+                annotation_bearing += 1;
+            }
             if elements
                 .iter()
                 .any(|element| matches!(element, InlineElement::Styled { code: true, .. }))
@@ -1301,23 +1088,22 @@ mod tests {
             escape_bearing > 1_000,
             "corpus grew too few escapes: {escape_bearing}"
         );
+        assert!(
+            annotation_bearing > 1_000,
+            "corpus grew too few annotations: {annotation_bearing}"
+        );
     }
 
     #[test]
-    fn code_span_yields_annotations_but_no_links() {
+    fn a_code_span_keeps_links_and_annotations_literal() {
         assert_eq!(
             parse_inline("`[a](b) {{note}}`"),
-            vec![
-                InlineElement::Styled {
-                    text: "[a](b) ".into(),
-                    bold: false,
-                    italic: false,
-                    code: true,
-                },
-                InlineElement::Annotation {
-                    text: "{{note}}".into(),
-                },
-            ]
+            vec![InlineElement::Styled {
+                text: "[a](b) {{note}}".into(),
+                bold: false,
+                italic: false,
+                code: true,
+            }]
         );
     }
 

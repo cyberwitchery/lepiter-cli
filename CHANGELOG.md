@@ -12,6 +12,8 @@ all notable changes to this project are documented in this file.
 - `lepiter-core`: `SNIPPET_TYPES` describes each snippet type once (how it is
   read, which fields hold its text, its fence language), and
   `collect_snippet_types_in_file` counts a page's snippets by type
+- `lepiter-core`: `tokenize_inline` splits a snippet's text into links, code,
+  `{{…}}` annotations, escapes and emphasis markers; `unescape` is public
 
 ### deprecated
 - `lepiter-core`: `KnowledgeBase` (use `KnowledgeBaseIndex::open`),
@@ -36,6 +38,9 @@ all notable changes to this project are documented in this file.
 - `import` says how many of the pages it wrote replaced an existing file
 
 ### fixed
+- `links`, `check`, backlinks, `export`, `show --open-links` and the reader agree
+  on what is a link: one inside a `{{…}}` annotation is annotation text
+  everywhere, and an annotation inside inline code is code
 - `import` writes each page atomically, as the editor does, so an interrupted
   run leaves no half-written page
 - the editor edits the field a code snippet's code is read from when that is

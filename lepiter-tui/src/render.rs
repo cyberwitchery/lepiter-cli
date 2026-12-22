@@ -2,8 +2,8 @@
 //! code highlighting.
 
 use lepiter_core::{
-    LinkKind, Node, Page, PageId, find_ignore_case, normalize_line_ends, normalize_text,
-    parse_heading, past_backtick_run, scan_inline_links,
+    InlineKind, LinkKind, Node, Page, PageId, find_ignore_case, normalize_line_ends,
+    normalize_text, parse_heading, tokenize_inline,
 };
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -334,62 +334,49 @@ pub fn heading_style(level: u8) -> Style {
 
 /// draws header lines as headings, the rest as inline markdown; no link, annotation or code is cut.
 fn render_text_lines(text: &str, out: &mut Vec<Line<'static>>, links: &mut Vec<LinkTarget>) {
-    let bytes = text.as_bytes();
-    let mut scanned = scan_inline_links(text).peekable();
-    let mut annotations = true;
-    let mut past = |i: usize| {
-        if bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
-            return i + 2;
-        }
-        if annotations && bytes[i..].starts_with(b"{{") {
-            match text[i + 2..].find("}}") {
-                Some(len) => return i + len + 4,
-                None => annotations = false,
+    let mut prose_start = 0;
+    let mut start = 0;
+    for end in line_ends(text) {
+        let line = &text[start..end];
+        let first_row = line.split('\n').next().unwrap_or_default();
+        if line.starts_with('#')
+            && let Some((level, _)) = parse_heading(first_row)
+        {
+            if start > prose_start {
+                let prose = &text[prose_start..start - 1];
+                out.extend(split_at_newlines(parse_inline_markdown(prose, links)));
             }
-        }
-        if let Some(next) = past_backtick_run(text, i) {
-            return next;
-        }
-        while scanned.next_if(|link| link.range.start < i).is_some() {}
-        scanned
-            .next_if(|link| link.range.start == i)
-            .map_or(i + 1, |link| link.range.end)
-    };
-    let mut run = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'#' && (i == 0 || bytes[i - 1] == b'\n') {
-            let line_end = text[i..].find('\n').map_or(text.len(), |n| i + n);
-            if let Some((level, _)) = parse_heading(&text[i..line_end]) {
-                if i > run {
-                    out.extend(split_at_newlines(parse_inline_markdown(
-                        &text[run..i - 1],
-                        links,
-                    )));
+            for mut row in split_at_newlines(parse_inline_markdown(line, links)) {
+                for span in &mut row.spans {
+                    span.style = heading_style(level).patch(span.style);
                 }
-                let mut end = i;
-                while end < bytes.len() && bytes[end] != b'\n' {
-                    end = past(end);
-                }
-                for mut line in split_at_newlines(parse_inline_markdown(&text[i..end], links)) {
-                    for span in &mut line.spans {
-                        span.style = heading_style(level).patch(span.style);
-                    }
-                    out.push(line);
-                }
-                run = end + 1;
-                i = end;
-                continue;
+                out.push(row);
             }
+            prose_start = end + 1;
         }
-        i = past(i);
+        start = end + 1;
     }
-    if run <= text.len() {
-        out.extend(split_at_newlines(parse_inline_markdown(
-            &text[run..],
-            links,
-        )));
+    if prose_start <= text.len() {
+        let prose = &text[prose_start..];
+        out.extend(split_at_newlines(parse_inline_markdown(prose, links)));
     }
+}
+
+/// where each line of `text` ends: at a newline no link, annotation or code holds, or at the end.
+fn line_ends(text: &str) -> Vec<usize> {
+    let mut ends = Vec::new();
+    for token in tokenize_inline(text) {
+        if token.kind == InlineKind::Text {
+            let start = token.range.start;
+            ends.extend(
+                text[token.range]
+                    .match_indices('\n')
+                    .map(|(at, _)| start + at),
+            );
+        }
+    }
+    ends.push(text.len());
+    ends
 }
 
 /// splits `line` into one row per source line, each span keeping its style.

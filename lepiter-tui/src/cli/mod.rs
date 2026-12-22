@@ -12,16 +12,7 @@ mod search;
 mod show;
 mod tags;
 
-pub use check::run_check;
-pub use export::run_export;
-pub use ids::run_ids;
-pub use import::run_import;
-pub use info::{print_kb_info, run_info};
-pub use links::run_links;
-pub use list::run_list;
-pub use search::run_search;
-pub use show::run_show;
-pub use tags::run_tags;
+pub use info::print_kb_info;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -48,19 +39,112 @@ impl fmt::Display for UsageError {
 impl std::error::Error for UsageError {}
 
 /// The flags one subcommand accepts, plus the text `-h`/`--help` prints.
-struct ArgSpec<'a> {
-    usage: &'a str,
+pub struct ArgSpec<'a> {
+    /// The subcommand with its arguments, `list [--json] [kb-path]`.
+    pub synopsis: &'a str,
+    /// One sentence on what it does.
+    pub summary: &'a str,
+    /// The rest of the help text, such as the flags. May be empty.
+    pub details: &'a str,
     /// Standalone flags such as `--json`. Aliases are listed as separate entries.
-    toggles: &'a [&'a str],
+    pub toggles: &'a [&'a str],
     /// Flags that consume the following argument, paired with the noun used in
     /// the missing-value error: `("--for", "tag")` reads `--for requires a tag
     /// argument`.
-    valued: &'a [(&'a str, &'a str)],
+    pub valued: &'a [(&'a str, &'a str)],
+}
+
+impl ArgSpec<'_> {
+    fn usage(&self) -> String {
+        let mut usage = format!("usage: lepiter-cli {}\n\n{}", self.synopsis, self.summary);
+        if !self.details.is_empty() {
+            usage.push_str("\n\n");
+            usage.push_str(self.details);
+        }
+        usage
+    }
+}
+
+/// A subcommand: its arguments and what runs it.
+pub struct Command {
+    spec: ArgSpec<'static>,
+    pub run: fn(Vec<String>) -> Result<()>,
+}
+
+impl Command {
+    fn name(&self) -> &'static str {
+        self.spec.synopsis.split(' ').next().unwrap_or_default()
+    }
+}
+
+/// Every subcommand, in the order the usage lists them.
+const COMMANDS: &[Command] = &[
+    Command {
+        spec: crate::tui::SPEC,
+        run: crate::tui::run_tui,
+    },
+    Command {
+        spec: info::SPEC,
+        run: info::run_info,
+    },
+    Command {
+        spec: list::SPEC,
+        run: list::run_list,
+    },
+    Command {
+        spec: ids::SPEC,
+        run: ids::run_ids,
+    },
+    Command {
+        spec: search::SPEC,
+        run: search::run_search,
+    },
+    Command {
+        spec: show::SPEC,
+        run: show::run_show,
+    },
+    Command {
+        spec: links::SPEC,
+        run: links::run_links,
+    },
+    Command {
+        spec: tags::SPEC,
+        run: tags::run_tags,
+    },
+    Command {
+        spec: check::SPEC,
+        run: check::run_check,
+    },
+    Command {
+        spec: export::SPEC,
+        run: export::run_export,
+    },
+    Command {
+        spec: import::SPEC,
+        run: import::run_import,
+    },
+];
+
+pub fn find_command(name: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|command| command.name() == name)
+}
+
+/// The top-level usage text.
+pub fn usage() -> String {
+    let mut usage = String::from("lepiter-cli <subcommand|kb-path> [args]\n\nsubcommands:\n");
+    for Command { spec, .. } in COMMANDS {
+        usage.push_str(&format!("  {}\n      {}\n", spec.synopsis, spec.summary));
+    }
+    usage.push_str(&format!(
+        "\nkb-path defaults to {DEFAULT_KB_PATH}. a directory in place of a subcommand runs `info` on it.\n\
+         `lepiter-cli <subcommand> --help` describes a subcommand's flags."
+    ));
+    usage
 }
 
 /// The outcome of parsing one subcommand's arguments against an [`ArgSpec`].
 #[derive(Debug, Default)]
-struct ParsedArgs {
+pub struct ParsedArgs {
     toggles: Vec<String>,
     values: HashMap<String, String>,
     positional: Vec<String>,
@@ -80,7 +164,7 @@ impl ParsedArgs {
     }
 
     /// The knowledge base path given at `index`, or the default location.
-    fn kb_path(&self, index: usize) -> PathBuf {
+    pub fn kb_path(&self, index: usize) -> PathBuf {
         self.positional(index)
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_KB_PATH))
@@ -92,13 +176,13 @@ impl ParsedArgs {
 /// Returns `Ok(None)` once `-h`/`--help` has printed the usage text, so callers
 /// can stop with success. Positionals keep their command-line order; the first
 /// one wins wherever a subcommand expects a single value.
-fn parse_args(args: Vec<String>, spec: &ArgSpec<'_>) -> Result<Option<ParsedArgs>> {
+pub fn parse_args(args: Vec<String>, spec: &ArgSpec<'_>) -> Result<Option<ParsedArgs>> {
     let mut parsed = ParsedArgs::default();
     let mut iter = args.into_iter();
 
     while let Some(arg) = iter.next() {
         if arg == "-h" || arg == "--help" {
-            eprintln!("{}", spec.usage);
+            eprintln!("{}", spec.usage());
             return Ok(None);
         }
         if spec.toggles.contains(&arg.as_str()) {
@@ -119,7 +203,7 @@ fn parse_args(args: Vec<String>, spec: &ArgSpec<'_>) -> Result<Option<ParsedArgs
 }
 
 /// Opens the knowledge base at `path`, adding the shared failure context.
-fn open_kb(path: &Path) -> Result<KnowledgeBaseIndex> {
+pub fn open_kb(path: &Path) -> Result<KnowledgeBaseIndex> {
     KnowledgeBaseIndex::open(path)
         .with_context(|| format!("failed to open knowledge base at {}", path.display()))
 }
@@ -162,7 +246,9 @@ mod tests {
     use super::*;
 
     const SPEC: ArgSpec<'static> = ArgSpec {
-        usage: "usage: lepiter-cli demo [--json] [--for <tag>] [kb-path]",
+        synopsis: "demo [--json] [--for <tag>] [kb-path]",
+        summary: "is a demo.",
+        details: "",
         toggles: &["--json", "--tsv"],
         valued: &[("--for", "tag")],
     };
@@ -188,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn kb_path_falls_back_to_default() {
+    pub fn kb_path_falls_back_to_default() {
         let parsed = parse(&["--json"]).unwrap().unwrap();
         assert_eq!(parsed.kb_path(0), PathBuf::from(DEFAULT_KB_PATH));
         let parsed = parse(&["somewhere"]).unwrap().unwrap();

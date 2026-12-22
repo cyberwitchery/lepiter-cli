@@ -9,10 +9,10 @@ use super::format::truncate_chars;
 use super::output::{PageMetaJson, print, write_json};
 use super::{ArgSpec, open_kb, parse_args};
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli tags [--tsv] [--json] [--for <tag>] [kb-path]\n\n\
-            lists tags with page counts, or the pages carrying one tag.\n\n\
-            flags:\n  \
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "tags [--tsv] [--json] [--for <tag>] [kb-path]",
+    summary: "lists tags with page counts, or the pages carrying one tag.",
+    details: "flags:\n  \
               --for TAG   list pages tagged with TAG (case-insensitive)\n  \
               --tsv       output as tab-separated values\n  \
               --json      output as json",

@@ -7,12 +7,12 @@ use super::format::render_page_pretty;
 use super::output::{print, write_json};
 use super::page_json::PageJson;
 use super::{ArgSpec, open_kb, parse_args, resolve_page_id_by_title};
-use crate::render::LinkTarget;
+use crate::inline::LinkTarget;
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli show [--id|--by-title] [--open-links] [--json] <value> [kb-path]\n\n\
-            renders one page, looked up by title unless told otherwise.\n\n\
-            flags:\n  \
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "show [--id|-i|--by-title] [--open-links] [--json] <value> [kb-path]",
+    summary: "renders one page, looked up by title unless told otherwise.",
+    details: "flags:\n  \
               --id, -i      look the page up by id instead of title\n  \
               --by-title    look the page up by title (the default)\n  \
               --open-links  list the page's resolved links after the page body\n  \

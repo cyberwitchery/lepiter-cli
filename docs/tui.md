@@ -95,51 +95,91 @@ the list footer shows cache occupancy and full-text index progress.
 
 ## keybindings reference
 
-### list / search mode
+### list, page and backlinks
 
 | key | action |
 |-----|--------|
-| `↑` / `k` | move selection up |
-| `↓` / `j` | move selection down |
-| `enter` | open selected page |
-| `/` | enter search mode |
-| `n` | create a new page |
-| `esc` | clear search / return to list |
-| `backspace` | delete last search character |
-
-### page mode
-
-| key | action |
-|-----|--------|
-| `↑` / `k` | scroll up one line |
-| `↓` / `j` | scroll down one line |
-| `page up` | scroll up half a screen |
-| `page down` | scroll down half a screen |
-| `g` | jump to top |
-| `G` | jump to bottom |
-| `/` | search in page |
-| `n` / `N` | next / previous match |
-| `B` | show backlinks |
-| `tab` | select next link |
-| `shift+tab` | select previous link |
-| `enter` | follow selected link |
-| `h` | go back in link history |
-| `b` | back to list |
-| `e` | enter edit mode |
-| `O` | open current page externally (`LEPITER_OPEN_CMD`) |
-| `esc` | clear in-page search / back to list |
 | `q` | quit |
+| `?` | toggle this help |
 
-### edit mode
+### list
 
 | key | action |
 |-----|--------|
-| `tab` / `shift+tab` | move to next / previous snippet |
-| `↑` / `↓` / `←` / `→` | cursor movement |
-| `home` / `end` | cursor to line start / end |
-| `page up` / `page down` | scroll preview |
-| `ctrl+a` | append a new text snippet |
-| `ctrl+u` | undo (snapshot-based) |
-| `backspace` | delete character before cursor |
-| `delete` | delete character at cursor |
-| `esc` | save and exit edit mode |
+| `j / Down` | move down |
+| `k / Up` | move up |
+| `Enter` | open page |
+| `/` | search pages |
+| `n` | create new page |
+
+### search
+
+| key | action |
+|-----|--------|
+| `type` | filter pages |
+| `Backspace` | delete character |
+| `Up / Down` | navigate results |
+| `Enter` | open selected |
+| `Esc` | cancel search |
+
+### new page
+
+| key | action |
+|-----|--------|
+| `type` | enter the title |
+| `Backspace` | delete character |
+| `Enter` | create page and edit it |
+| `Esc` | cancel |
+
+### page
+
+| key | action |
+|-----|--------|
+| `j / Down` | scroll down |
+| `k / Up` | scroll up |
+| `PgUp / PgDn` | half-page scroll |
+| `g` | go to top |
+| `G` | go to bottom |
+| `/` | search in page |
+| `n / N` | next / prev match |
+| `Tab / Shift+Tab` | next / prev link |
+| `Enter` | follow link |
+| `B` | show backlinks |
+| `e` | edit page |
+| `O` | open externally |
+| `h` | back in history |
+| `b` | back to list |
+| `Esc` | clear search / back |
+
+### page search
+
+| key | action |
+|-----|--------|
+| `type` | search page content |
+| `Backspace` | delete character |
+| `Enter` | confirm search |
+| `Esc` | cancel search |
+
+### backlinks
+
+| key | action |
+|-----|--------|
+| `j / Down` | move down |
+| `k / Up` | move up |
+| `Enter` | open page |
+| `Esc` | back to page |
+
+### edit
+
+| key | action |
+|-----|--------|
+| `type` | insert text |
+| `Arrows` | move cursor |
+| `Home / End` | start / end of text |
+| `Enter` | insert line break |
+| `Backspace / Del` | delete before / at cursor |
+| `PgUp / PgDn` | scroll preview |
+| `Tab / Shift+Tab` | next / prev snippet |
+| `Ctrl+A` | append new text snippet |
+| `Ctrl+U` | undo |
+| `Esc` | save and exit |

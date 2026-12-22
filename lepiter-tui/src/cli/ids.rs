@@ -5,9 +5,10 @@ use anyhow::Result;
 use super::output::print;
 use super::{ArgSpec, open_kb, parse_args};
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli ids [kb-path]\n\n\
-            prints page ids only, sorted by title.",
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "ids [kb-path]",
+    summary: "prints page ids only, sorted by title.",
+    details: "",
     toggles: &[],
     valued: &[],
 };

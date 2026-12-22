@@ -8,13 +8,12 @@ use lepiter_core::{LinkKind, MarkdownPage, Timestamp};
 use super::{ArgSpec, parse_args};
 use crate::page_file::{page_json, write_page};
 
-const SPEC: ArgSpec<'static> = ArgSpec {
-    usage: "usage: lepiter-cli import <input-dir> [kb-path]\n\n\
-            converts exported markdown files (with yaml frontmatter) back\n\
-            into lepiter page json files. reverses the `export` subcommand.\n\
-            a page file already there under the same id is replaced. a file\n\
-            whose frontmatter is not what `export` writes is an error, and\n\
-            the others are still imported.\n\n\
+pub(super) const SPEC: ArgSpec<'static> = ArgSpec {
+    synopsis: "import <input-dir> [kb-path]",
+    summary: "converts exported markdown back into lepiter page files.",
+    details: "reads the files `export` writes. a page file already there under the\n\
+            same id is replaced. a file whose frontmatter is not what `export`\n\
+            writes is an error, and the others are still imported.\n\n\
             page content survives the round trip, with these exceptions:\n  \
             - binary attachments (images, etc.) are not copied. picture\n    \
             snippet references are preserved but the files must be\n    \

@@ -17,11 +17,11 @@ use lepiter_core::{
     parse_node_from_raw,
 };
 
-use crate::page_file::write_page;
-use crate::plugins::PluginManager;
-use crate::render::{
-    heading_style, parse_inline_annotations, render_code_block, render_node, sanitize_for_terminal,
+use super::plugins::PluginManager;
+use super::render::{
+    heading_style, render_code_block, render_node, sanitize_for_terminal, style_inline_source,
 };
+use crate::page_file::write_page;
 
 pub struct EditState {
     pub page_id: PageId,
@@ -502,6 +502,8 @@ fn is_list_snippet(item: &Value) -> bool {
     matches!(extract_type(item), Some("listSnippet"))
 }
 
+/// draws the snippet being edited as its source, one row per line and one column
+/// per character, so the cursor marks the character it is on.
 fn render_edit_text_lines(text: &str, out: &mut Vec<Line<'static>>) {
     let mut has_line = false;
     for raw_line in normalize_text(text).lines() {
@@ -518,7 +520,7 @@ fn render_edit_text_lines(text: &str, out: &mut Vec<Line<'static>>) {
             ]));
             continue;
         }
-        out.push(parse_inline_annotations(&line));
+        out.push(Line::from(style_inline_source(&line)));
     }
     if !has_line {
         out.push(Line::raw(""));
@@ -646,7 +648,7 @@ pub fn render_edit_page(
 
 struct RenderCtx<'a> {
     out: &'a mut Vec<Line<'static>>,
-    links: &'a mut Vec<crate::render::LinkTarget>,
+    links: &'a mut Vec<crate::inline::LinkTarget>,
     plugins: &'a mut PluginManager,
     cursor: &'a mut Option<(usize, usize)>,
     highlight_start: &'a mut Option<usize>,
@@ -1386,5 +1388,28 @@ mod tests {
         assert_eq!(edit.snippets.len(), 1);
         assert_eq!(edit.selected, 0);
         assert!(edit.dirty);
+    }
+
+    #[test]
+    fn the_cursor_marks_the_character_it_is_on() {
+        for text in ["a **b** c", "x [l](u) y", "# h `c`", "> q {{a}}", r"\* \t"] {
+            let raw = json!({
+                "children": { "items": [{ "__type": "textSnippet", "string": text }] }
+            });
+            let mut snippets = Vec::new();
+            collect_snippets(&raw, Vec::new(), &mut snippets);
+            let mut edit = EditState::new("p".into(), "p".into(), raw, snippets, text.into());
+            for (cursor, c) in text.chars().enumerate() {
+                edit.cursor = cursor;
+                let (lines, at, _) = render_edit_page(&edit, &mut PluginManager::empty());
+                let (line, col) = at.unwrap();
+                let shown = lines[line]
+                    .spans
+                    .iter()
+                    .flat_map(|span| span.content.chars())
+                    .nth(col);
+                assert_eq!(shown, Some(c), "{text:?} at {cursor}");
+            }
+        }
     }
 }

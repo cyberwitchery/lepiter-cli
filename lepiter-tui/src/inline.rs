@@ -31,6 +31,15 @@ pub enum InlineElement {
     Annotation { text: String },
 }
 
+/// a link the reader numbers and `show --open-links` lists.
+#[derive(Debug, Clone)]
+pub struct LinkTarget {
+    pub label: String,
+    /// the link target, or a wikilink's name as written.
+    pub target: String,
+    pub kind: LinkKind,
+}
+
 /// parse inline markdown into a sequence of elements.
 ///
 /// handles `***bold italic***`, `**bold**`, `*italic*`, `` `code` ``,

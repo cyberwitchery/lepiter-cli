@@ -1,7 +1,12 @@
+//! keys: the table of bindings per mode, and what each one does.
+//!
+//! [`bindings`] is the only list of keys. [`App::handle_key`] looks a key up in
+//! it, the help overlay prints it, and a test holds `docs/tui.md` to it.
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::edit::{delete_char_at, delete_char_before, insert_char_at, move_cursor_vertical};
-use crate::{App, Mode};
+use super::edit::{delete_char_at, delete_char_before, insert_char_at, move_cursor_vertical};
+use super::state::{App, Mode};
 
 /// Half the usable terminal height, for PageUp / PageDown scrolling.
 fn page_scroll_half() -> isize {
@@ -11,7 +16,7 @@ fn page_scroll_half() -> isize {
 }
 
 /// Result from processing a key event, telling the event loop what to do next.
-pub(crate) enum KeyResult {
+pub(super) enum KeyResult {
     /// Exit the application.
     Quit,
     /// Continue without any tick processing.
@@ -22,366 +27,609 @@ pub(crate) enum KeyResult {
     SearchTick,
 }
 
+/// what a key does. a number is a direction: -1 is up or back, 1 down or on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Action {
+    Quit,
+    ShowHelp,
+    /// deletes the last character of a search or title input.
+    DeleteInput,
+
+    MoveSelection(isize),
+    OpenSelected,
+    StartSearch,
+    CancelSearch,
+    StartNewPage,
+    CreatePage,
+    CancelNewPage,
+
+    Scroll(isize),
+    ScrollHalfPage(isize),
+    ScrollToTop,
+    ScrollToBottom,
+    StartPageSearch,
+    ConfirmPageSearch,
+    CancelPageSearch,
+    NextMatch,
+    PrevMatch,
+    SelectLink(isize),
+    FollowLink,
+    ShowBacklinks,
+    EditPage,
+    OpenExternally,
+    BackInHistory,
+    BackToList,
+    /// clears a page search, or goes back to the list when there is none.
+    LeavePage,
+
+    MoveBacklink(isize),
+    OpenBacklink,
+    BackToPage,
+
+    MoveCursor(isize),
+    MoveCursorLine(isize),
+    CursorToStart,
+    CursorToEnd,
+    InsertNewline,
+    DeleteBeforeCursor,
+    DeleteAtCursor,
+    ScrollPreview(isize),
+    SwitchSnippet(isize),
+    AppendSnippet,
+    Undo,
+    ExitEdit,
+}
+
+/// a key, held with control or not.
+#[derive(Clone, Copy)]
+struct Key {
+    code: KeyCode,
+    ctrl: bool,
+}
+
+const fn key(code: KeyCode) -> Key {
+    Key { code, ctrl: false }
+}
+
+const fn ch(c: char) -> Key {
+    key(KeyCode::Char(c))
+}
+
+const fn ctrl(c: char) -> Key {
+    Key {
+        code: KeyCode::Char(c),
+        ctrl: true,
+    }
+}
+
+/// one line of the key reference and the keys it stands for.
+pub(super) struct Binding {
+    pub(super) label: &'static str,
+    pub(super) help: &'static str,
+    /// empty for typing, which takes every key the mode does not bind.
+    keys: &'static [(Key, Action)],
+}
+
+const fn bind(label: &'static str, help: &'static str, keys: &'static [(Key, Action)]) -> Binding {
+    Binding { label, help, keys }
+}
+
+/// keys of the modes that take no text.
+const GLOBAL: &[Binding] = &[
+    bind("q", "quit", &[(ch('q'), Action::Quit)]),
+    bind("?", "toggle this help", &[(ch('?'), Action::ShowHelp)]),
+];
+
+const LIST: &[Binding] = &[
+    bind(
+        "j / Down",
+        "move down",
+        &[
+            (ch('j'), Action::MoveSelection(1)),
+            (key(KeyCode::Down), Action::MoveSelection(1)),
+        ],
+    ),
+    bind(
+        "k / Up",
+        "move up",
+        &[
+            (ch('k'), Action::MoveSelection(-1)),
+            (key(KeyCode::Up), Action::MoveSelection(-1)),
+        ],
+    ),
+    bind(
+        "Enter",
+        "open page",
+        &[(key(KeyCode::Enter), Action::OpenSelected)],
+    ),
+    bind("/", "search pages", &[(ch('/'), Action::StartSearch)]),
+    bind("n", "create new page", &[(ch('n'), Action::StartNewPage)]),
+];
+
+const SEARCH: &[Binding] = &[
+    bind("type", "filter pages", &[]),
+    bind(
+        "Backspace",
+        "delete character",
+        &[(key(KeyCode::Backspace), Action::DeleteInput)],
+    ),
+    bind(
+        "Up / Down",
+        "navigate results",
+        &[
+            (key(KeyCode::Up), Action::MoveSelection(-1)),
+            (key(KeyCode::Down), Action::MoveSelection(1)),
+        ],
+    ),
+    bind(
+        "Enter",
+        "open selected",
+        &[(key(KeyCode::Enter), Action::OpenSelected)],
+    ),
+    bind(
+        "Esc",
+        "cancel search",
+        &[(key(KeyCode::Esc), Action::CancelSearch)],
+    ),
+];
+
+const NEW_PAGE_TITLE: &[Binding] = &[
+    bind("type", "enter the title", &[]),
+    bind(
+        "Backspace",
+        "delete character",
+        &[(key(KeyCode::Backspace), Action::DeleteInput)],
+    ),
+    bind(
+        "Enter",
+        "create page and edit it",
+        &[(key(KeyCode::Enter), Action::CreatePage)],
+    ),
+    bind(
+        "Esc",
+        "cancel",
+        &[(key(KeyCode::Esc), Action::CancelNewPage)],
+    ),
+];
+
+const PAGE: &[Binding] = &[
+    bind(
+        "j / Down",
+        "scroll down",
+        &[
+            (ch('j'), Action::Scroll(1)),
+            (key(KeyCode::Down), Action::Scroll(1)),
+        ],
+    ),
+    bind(
+        "k / Up",
+        "scroll up",
+        &[
+            (ch('k'), Action::Scroll(-1)),
+            (key(KeyCode::Up), Action::Scroll(-1)),
+        ],
+    ),
+    bind(
+        "PgUp / PgDn",
+        "half-page scroll",
+        &[
+            (key(KeyCode::PageUp), Action::ScrollHalfPage(-1)),
+            (key(KeyCode::PageDown), Action::ScrollHalfPage(1)),
+        ],
+    ),
+    bind("g", "go to top", &[(ch('g'), Action::ScrollToTop)]),
+    bind("G", "go to bottom", &[(ch('G'), Action::ScrollToBottom)]),
+    bind("/", "search in page", &[(ch('/'), Action::StartPageSearch)]),
+    bind(
+        "n / N",
+        "next / prev match",
+        &[(ch('n'), Action::NextMatch), (ch('N'), Action::PrevMatch)],
+    ),
+    bind(
+        "Tab / Shift+Tab",
+        "next / prev link",
+        &[
+            (key(KeyCode::Tab), Action::SelectLink(1)),
+            (key(KeyCode::BackTab), Action::SelectLink(-1)),
+        ],
+    ),
+    bind(
+        "Enter",
+        "follow link",
+        &[(key(KeyCode::Enter), Action::FollowLink)],
+    ),
+    bind("B", "show backlinks", &[(ch('B'), Action::ShowBacklinks)]),
+    bind("e", "edit page", &[(ch('e'), Action::EditPage)]),
+    bind("O", "open externally", &[(ch('O'), Action::OpenExternally)]),
+    bind("h", "back in history", &[(ch('h'), Action::BackInHistory)]),
+    bind("b", "back to list", &[(ch('b'), Action::BackToList)]),
+    bind(
+        "Esc",
+        "clear search / back",
+        &[(key(KeyCode::Esc), Action::LeavePage)],
+    ),
+];
+
+const PAGE_SEARCH: &[Binding] = &[
+    bind("type", "search page content", &[]),
+    bind(
+        "Backspace",
+        "delete character",
+        &[(key(KeyCode::Backspace), Action::DeleteInput)],
+    ),
+    bind(
+        "Enter",
+        "confirm search",
+        &[(key(KeyCode::Enter), Action::ConfirmPageSearch)],
+    ),
+    bind(
+        "Esc",
+        "cancel search",
+        &[(key(KeyCode::Esc), Action::CancelPageSearch)],
+    ),
+];
+
+const BACKLINKS: &[Binding] = &[
+    bind(
+        "j / Down",
+        "move down",
+        &[
+            (ch('j'), Action::MoveBacklink(1)),
+            (key(KeyCode::Down), Action::MoveBacklink(1)),
+        ],
+    ),
+    bind(
+        "k / Up",
+        "move up",
+        &[
+            (ch('k'), Action::MoveBacklink(-1)),
+            (key(KeyCode::Up), Action::MoveBacklink(-1)),
+        ],
+    ),
+    bind(
+        "Enter",
+        "open page",
+        &[(key(KeyCode::Enter), Action::OpenBacklink)],
+    ),
+    bind(
+        "Esc",
+        "back to page",
+        &[(key(KeyCode::Esc), Action::BackToPage)],
+    ),
+];
+
+const EDIT: &[Binding] = &[
+    bind("type", "insert text", &[]),
+    bind(
+        "Arrows",
+        "move cursor",
+        &[
+            (key(KeyCode::Left), Action::MoveCursor(-1)),
+            (key(KeyCode::Right), Action::MoveCursor(1)),
+            (key(KeyCode::Up), Action::MoveCursorLine(-1)),
+            (key(KeyCode::Down), Action::MoveCursorLine(1)),
+        ],
+    ),
+    bind(
+        "Home / End",
+        "start / end of text",
+        &[
+            (key(KeyCode::Home), Action::CursorToStart),
+            (key(KeyCode::End), Action::CursorToEnd),
+        ],
+    ),
+    bind(
+        "Enter",
+        "insert line break",
+        &[(key(KeyCode::Enter), Action::InsertNewline)],
+    ),
+    bind(
+        "Backspace / Del",
+        "delete before / at cursor",
+        &[
+            (key(KeyCode::Backspace), Action::DeleteBeforeCursor),
+            (key(KeyCode::Delete), Action::DeleteAtCursor),
+        ],
+    ),
+    bind(
+        "PgUp / PgDn",
+        "scroll preview",
+        &[
+            (key(KeyCode::PageUp), Action::ScrollPreview(-1)),
+            (key(KeyCode::PageDown), Action::ScrollPreview(1)),
+        ],
+    ),
+    bind(
+        "Tab / Shift+Tab",
+        "next / prev snippet",
+        &[
+            (key(KeyCode::Tab), Action::SwitchSnippet(1)),
+            (key(KeyCode::BackTab), Action::SwitchSnippet(-1)),
+        ],
+    ),
+    bind(
+        "Ctrl+A",
+        "append new text snippet",
+        &[(ctrl('a'), Action::AppendSnippet)],
+    ),
+    bind("Ctrl+U", "undo", &[(ctrl('u'), Action::Undo)]),
+    bind(
+        "Esc",
+        "save and exit",
+        &[(key(KeyCode::Esc), Action::ExitEdit)],
+    ),
+];
+
+/// the keys of `mode`, without the [`global_bindings`].
+pub(super) fn bindings(mode: Mode) -> &'static [Binding] {
+    match mode {
+        Mode::List => LIST,
+        Mode::Search => SEARCH,
+        Mode::NewPageTitle => NEW_PAGE_TITLE,
+        Mode::Page => PAGE,
+        Mode::PageSearch => PAGE_SEARCH,
+        Mode::Backlinks => BACKLINKS,
+        Mode::Edit => EDIT,
+    }
+}
+
+/// the keys every mode that takes no text shares.
+pub(super) fn global_bindings(mode: Mode) -> &'static [Binding] {
+    match mode {
+        Mode::List | Mode::Page | Mode::Backlinks => GLOBAL,
+        Mode::Search | Mode::NewPageTitle | Mode::PageSearch | Mode::Edit => &[],
+    }
+}
+
+impl Mode {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Mode::List => "List",
+            Mode::Search => "Search",
+            Mode::NewPageTitle => "New Page",
+            Mode::Page => "Page",
+            Mode::PageSearch => "Page Search",
+            Mode::Backlinks => "Backlinks",
+            Mode::Edit => "Edit",
+        }
+    }
+}
+
+fn action_for(mode: Mode, event: KeyEvent) -> Option<Action> {
+    let with_ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+    bindings(mode)
+        .iter()
+        .chain(global_bindings(mode))
+        .flat_map(|binding| binding.keys)
+        .find(|(key, _)| key.code == event.code && (with_ctrl || !key.ctrl))
+        .map(|(_, action)| *action)
+}
+
 impl App {
-    pub(crate) fn handle_key(&mut self, key: KeyEvent) -> KeyResult {
+    pub(super) fn handle_key(&mut self, event: KeyEvent) -> KeyResult {
         if self.show_help {
-            match key.code {
-                KeyCode::Char('?') | KeyCode::Esc => self.show_help = false,
-                _ => {}
+            if matches!(event.code, KeyCode::Char('?') | KeyCode::Esc) {
+                self.show_help = false;
             }
             return KeyResult::Continue;
         }
 
-        if self.mode == Mode::Search {
-            match key.code {
-                KeyCode::Esc => {
-                    self.search.clear();
-                    self.update_search_needle();
-                    self.rebuild_visible_ids();
-                    self.mode = Mode::List;
-                }
-                KeyCode::Enter => {
-                    self.mode = Mode::List;
-                    self.open_selected_page();
-                }
-                KeyCode::Up => self.move_selection(-1),
-                KeyCode::Down => self.move_selection(1),
-                KeyCode::Backspace => {
-                    self.search.pop();
-                    self.update_search_needle();
-                    self.rebuild_visible_ids();
-                }
-                KeyCode::Char(c) => {
-                    self.search.push(c);
-                    self.update_search_needle();
-                    self.rebuild_visible_ids();
-                }
-                _ => {}
+        let result = match self.mode {
+            Mode::Search => KeyResult::SearchTick,
+            Mode::PageSearch => KeyResult::Continue,
+            _ => KeyResult::Tick,
+        };
+        match (action_for(self.mode, event), event.code) {
+            (Some(Action::Quit), _) => return KeyResult::Quit,
+            (Some(action), _) => self.perform(action),
+            (None, KeyCode::Char(c)) => {
+                self.type_char(c, event.modifiers.contains(KeyModifiers::CONTROL));
             }
-            return KeyResult::SearchTick;
+            (None, _) => {}
         }
+        result
+    }
 
-        if self.mode == Mode::PageSearch {
-            match key.code {
-                KeyCode::Esc => {
-                    self.clear_page_search();
-                    self.mode = Mode::Page;
-                }
-                KeyCode::Enter => {
-                    self.mode = Mode::Page;
-                    if !self.page_search_match_lines.is_empty() {
-                        self.page_scroll = self.page_search_match_lines[self.page_search_current];
-                    }
-                }
-                KeyCode::Backspace => {
-                    self.page_search.pop();
-                    self.update_page_search_needle();
-                    self.rebuild_page_search_matches();
-                    if let Some(&line) = self.page_search_match_lines.first() {
-                        self.page_scroll = line;
-                    }
-                }
-                KeyCode::Char(c) => {
-                    self.page_search.push(c);
-                    self.update_page_search_needle();
-                    self.rebuild_page_search_matches();
-                    if let Some(&line) = self.page_search_match_lines.first() {
-                        self.page_scroll = line;
-                    }
-                }
-                _ => {}
-            }
-            return KeyResult::Continue;
+    /// the text the mode's input line holds, for a mode that has one.
+    fn input_mut(&mut self) -> Option<&mut String> {
+        match self.mode {
+            Mode::Search => Some(&mut self.search),
+            Mode::PageSearch => Some(&mut self.page_search),
+            Mode::NewPageTitle => Some(&mut self.new_page_title),
+            Mode::List | Mode::Page | Mode::Backlinks | Mode::Edit => None,
         }
+    }
 
-        if self.mode == Mode::NewPageTitle {
-            match key.code {
-                KeyCode::Esc => {
-                    self.new_page_title.clear();
-                    self.mode = Mode::List;
-                }
-                KeyCode::Enter => {
-                    let title = self.new_page_title.trim().to_string();
-                    self.new_page_title.clear();
-                    if title.is_empty() {
-                        self.mode = Mode::List;
-                    } else {
-                        self.create_page(&title);
-                    }
-                }
-                KeyCode::Backspace => {
-                    self.new_page_title.pop();
-                }
-                KeyCode::Char(c) => {
-                    self.new_page_title.push(c);
-                }
-                _ => {}
-            }
-            return KeyResult::Tick;
+    fn type_char(&mut self, c: char, with_ctrl: bool) {
+        if let Some(input) = self.input_mut() {
+            input.push(c);
+            self.input_changed();
+        } else if self.mode == Mode::Edit && !with_ctrl {
+            self.insert_in_edit(c);
         }
+    }
 
-        if self.mode == Mode::Edit {
-            self.handle_edit_key(key);
-            return KeyResult::Tick;
+    fn input_changed(&mut self) {
+        match self.mode {
+            Mode::Search => self.search_changed(),
+            Mode::PageSearch => {
+                self.page_search_changed();
+                if let Some(&line) = self.page_search_match_lines.first() {
+                    self.page_scroll = line;
+                }
+            }
+            _ => {}
         }
+    }
 
-        if self.mode == Mode::Backlinks {
-            match key.code {
-                KeyCode::Char('q') => return KeyResult::Quit,
-                KeyCode::Char('?') => self.show_help = true,
-                KeyCode::Esc => self.mode = Mode::Page,
-                KeyCode::Enter => self.open_selected_backlink(),
-                KeyCode::Up | KeyCode::Char('k') => self.move_backlink_selection(-1),
-                KeyCode::Down | KeyCode::Char('j') => self.move_backlink_selection(1),
-                _ => {}
-            }
-            return KeyResult::Tick;
-        }
+    fn search_changed(&mut self) {
+        self.update_search_needle();
+        self.rebuild_visible_ids();
+    }
 
-        match key.code {
-            KeyCode::Char('q') => return KeyResult::Quit,
-            KeyCode::Char('?') => {
-                self.show_help = true;
+    fn page_search_changed(&mut self) {
+        self.update_page_search_needle();
+        self.rebuild_page_search_matches();
+    }
+
+    fn perform(&mut self, action: Action) {
+        match action {
+            // the event loop quits
+            Action::Quit => {}
+            Action::ShowHelp => self.show_help = true,
+            Action::DeleteInput => {
+                if let Some(input) = self.input_mut() {
+                    input.pop();
+                    self.input_changed();
+                }
             }
-            KeyCode::Char('/') => match self.mode {
-                Mode::Page => {
-                    self.page_search.clear();
-                    self.update_page_search_needle();
-                    self.rebuild_page_search_matches();
-                    self.mode = Mode::PageSearch;
-                }
-                _ => {
-                    self.search.clear();
-                    self.update_search_needle();
-                    self.rebuild_visible_ids();
-                    self.mode = Mode::Search;
-                }
-            },
-            KeyCode::Esc => match self.mode {
-                Mode::Page if !self.page_search_needle.is_empty() => {
-                    self.clear_page_search();
-                }
-                _ => self.mode = Mode::List,
-            },
-            KeyCode::Enter => match self.mode {
-                Mode::List => {
-                    self.mode = Mode::List;
-                    self.open_selected_page();
-                }
-                Mode::Page => self.follow_selected_link(),
-                Mode::Search
-                | Mode::PageSearch
-                | Mode::Edit
-                | Mode::Backlinks
-                | Mode::NewPageTitle => {}
-            },
-            KeyCode::Char('n') if self.mode == Mode::Page => {
-                self.page_search_next();
+
+            Action::MoveSelection(delta) => self.move_selection(delta),
+            Action::OpenSelected => {
+                self.mode = Mode::List;
+                self.open_selected_page();
             }
-            KeyCode::Char('N') if self.mode == Mode::Page => {
-                self.page_search_prev();
+            Action::StartSearch => {
+                self.search.clear();
+                self.search_changed();
+                self.mode = Mode::Search;
             }
-            KeyCode::Up | KeyCode::Char('k') => match self.mode {
-                Mode::List => self.move_selection(-1),
-                Mode::Page => self.scroll_page(-1),
-                Mode::Search
-                | Mode::PageSearch
-                | Mode::Edit
-                | Mode::Backlinks
-                | Mode::NewPageTitle => {}
-            },
-            KeyCode::Down | KeyCode::Char('j') => match self.mode {
-                Mode::List => self.move_selection(1),
-                Mode::Page => self.scroll_page(1),
-                Mode::Search
-                | Mode::PageSearch
-                | Mode::Edit
-                | Mode::Backlinks
-                | Mode::NewPageTitle => {}
-            },
-            KeyCode::PageUp => match self.mode {
-                Mode::Page => self.scroll_page(-page_scroll_half()),
-                Mode::List
-                | Mode::Search
-                | Mode::PageSearch
-                | Mode::Edit
-                | Mode::Backlinks
-                | Mode::NewPageTitle => {}
-            },
-            KeyCode::PageDown => match self.mode {
-                Mode::Page => self.scroll_page(page_scroll_half()),
-                Mode::List
-                | Mode::Search
-                | Mode::PageSearch
-                | Mode::Edit
-                | Mode::Backlinks
-                | Mode::NewPageTitle => {}
-            },
-            KeyCode::Char('g') => match self.mode {
-                Mode::Page => self.page_scroll = 0,
-                Mode::List
-                | Mode::Search
-                | Mode::PageSearch
-                | Mode::Edit
-                | Mode::Backlinks
-                | Mode::NewPageTitle => {}
-            },
-            KeyCode::Char('G') => match self.mode {
-                // before the first draw the bottom is unknown; the draw clamps.
-                Mode::Page => self.page_scroll = self.page_max_scroll.unwrap_or(usize::MAX),
-                Mode::List
-                | Mode::Search
-                | Mode::PageSearch
-                | Mode::Edit
-                | Mode::Backlinks
-                | Mode::NewPageTitle => {}
-            },
-            KeyCode::Char('n') if self.mode == Mode::List => {
+            Action::CancelSearch => {
+                self.search.clear();
+                self.search_changed();
+                self.mode = Mode::List;
+            }
+            Action::StartNewPage => {
                 self.new_page_title.clear();
                 self.mode = Mode::NewPageTitle;
             }
-            KeyCode::Char('b') if self.mode == Mode::Page => {
-                self.back_to_list();
+            Action::CreatePage => {
+                let title = std::mem::take(&mut self.new_page_title);
+                match title.trim() {
+                    "" => self.mode = Mode::List,
+                    title => self.create_page(title),
+                }
             }
-            KeyCode::Char('B') if self.mode == Mode::Page => {
-                self.show_backlinks();
+            Action::CancelNewPage => {
+                self.new_page_title.clear();
+                self.mode = Mode::List;
             }
-            KeyCode::Char('e') if self.mode == Mode::Page => {
-                self.enter_edit_mode();
-            }
-            KeyCode::Char('h') if self.mode == Mode::Page => {
-                self.back_in_history();
-            }
-            KeyCode::Char('O') if self.mode == Mode::Page => {
-                self.open_externally();
-            }
-            KeyCode::Tab if self.mode == Mode::Page => {
-                self.move_link_selection(1);
-            }
-            KeyCode::BackTab if self.mode == Mode::Page => {
-                self.move_link_selection(-1);
-            }
-            _ => {}
-        }
 
-        KeyResult::Tick
+            Action::Scroll(delta) => self.scroll_page(delta),
+            Action::ScrollHalfPage(direction) => {
+                self.scroll_page(direction * page_scroll_half());
+            }
+            Action::ScrollToTop => self.page_scroll = 0,
+            // before the first draw the bottom is unknown; the draw clamps.
+            Action::ScrollToBottom => {
+                self.page_scroll = self.page_max_scroll.unwrap_or(usize::MAX);
+            }
+            Action::StartPageSearch => {
+                self.page_search.clear();
+                self.page_search_changed();
+                self.mode = Mode::PageSearch;
+            }
+            Action::ConfirmPageSearch => {
+                self.mode = Mode::Page;
+                if !self.page_search_match_lines.is_empty() {
+                    self.page_scroll = self.page_search_match_lines[self.page_search_current];
+                }
+            }
+            Action::CancelPageSearch => {
+                self.clear_page_search();
+                self.mode = Mode::Page;
+            }
+            Action::NextMatch => self.page_search_next(),
+            Action::PrevMatch => self.page_search_prev(),
+            Action::SelectLink(delta) => self.move_link_selection(delta),
+            Action::FollowLink => self.follow_selected_link(),
+            Action::ShowBacklinks => self.show_backlinks(),
+            Action::EditPage => self.enter_edit_mode(),
+            Action::OpenExternally => self.open_externally(),
+            Action::BackInHistory => self.back_in_history(),
+            Action::BackToList => self.back_to_list(),
+            Action::LeavePage if self.page_search_needle.is_empty() => self.back_to_list(),
+            Action::LeavePage => self.clear_page_search(),
+
+            Action::MoveBacklink(delta) => self.move_backlink_selection(delta),
+            Action::OpenBacklink => self.open_selected_backlink(),
+            Action::BackToPage => self.mode = Mode::Page,
+
+            Action::SwitchSnippet(delta) => self.switch_edit_snippet(delta),
+            Action::ExitEdit => self.exit_edit_mode(),
+            Action::Undo => {
+                if self.edit.as_mut().is_some_and(|edit| edit.undo()) {
+                    self.save_edit();
+                }
+            }
+            Action::AppendSnippet => {
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.append_text_snippet();
+                }
+            }
+            Action::ScrollPreview(direction) => {
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.preview_scroll = edit.preview_scroll.saturating_add_signed(direction * 10);
+                    edit.follow_cursor = false;
+                    edit.snapshot_pending = true;
+                }
+            }
+            Action::InsertNewline => self.insert_in_edit('\n'),
+            Action::MoveCursor(_)
+            | Action::MoveCursorLine(_)
+            | Action::CursorToStart
+            | Action::CursorToEnd => self.move_edit_cursor(action),
+            Action::DeleteBeforeCursor | Action::DeleteAtCursor => self.delete_in_edit(action),
+        }
     }
 
-    fn handle_edit_key(&mut self, key: KeyEvent) {
-        let Some(edit) = self.edit.as_mut() else {
+    fn move_edit_cursor(&mut self, action: Action) {
+        let Some(edit) = self.edit.as_mut().filter(|edit| edit.is_editable()) else {
             return;
         };
-
-        match key.code {
-            KeyCode::Esc => {
-                self.exit_edit_mode();
-                return;
+        let len = edit.buffer.chars().count();
+        match action {
+            Action::MoveCursor(delta) => {
+                edit.cursor = edit.cursor.saturating_add_signed(delta).min(len);
             }
-            KeyCode::PageUp => {
-                edit.preview_scroll = edit.preview_scroll.saturating_sub(10);
-                edit.follow_cursor = false;
-                edit.snapshot_pending = true;
-                return;
-            }
-            KeyCode::PageDown => {
-                edit.preview_scroll = edit.preview_scroll.saturating_add(10);
-                edit.follow_cursor = false;
-                edit.snapshot_pending = true;
-                return;
-            }
-            KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                edit.append_text_snippet();
-                return;
-            }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let mut saved_page = None;
-                if edit.undo() {
-                    if let Err(err) = edit.save_to_disk() {
-                        self.status = format!("edit save failed: {err:#}");
-                    } else {
-                        saved_page = Some(edit.page_id.clone());
-                    }
-                }
-                if let Some(id) = saved_page {
-                    self.refresh_after_edit(&id);
-                }
-                return;
-            }
-            KeyCode::Tab => {
-                self.switch_edit_snippet(1);
-                return;
-            }
-            KeyCode::BackTab => {
-                self.switch_edit_snippet(-1);
-                return;
-            }
-            _ => {}
+            Action::MoveCursorLine(delta) => move_cursor_vertical(edit, delta),
+            Action::CursorToStart => edit.cursor = 0,
+            Action::CursorToEnd => edit.cursor = len,
+            _ => return,
         }
+        edit.snapshot_pending = true;
+    }
 
-        if !edit.is_editable() {
+    fn delete_in_edit(&mut self, action: Action) {
+        let Some(edit) = self.edit.as_mut().filter(|edit| edit.is_editable()) else {
+            return;
+        };
+        let before = action == Action::DeleteBeforeCursor;
+        let nothing_there = match before {
+            true => edit.cursor == 0,
+            false => edit.cursor >= edit.buffer.chars().count(),
+        };
+        if nothing_there {
             return;
         }
-
-        match key.code {
-            KeyCode::Left => {
-                edit.cursor = edit.cursor.saturating_sub(1);
-                edit.snapshot_pending = true;
-            }
-            KeyCode::Right => {
-                let len = edit.buffer.chars().count();
-                if edit.cursor < len {
-                    edit.cursor += 1;
-                }
-                edit.snapshot_pending = true;
-            }
-            KeyCode::Up => {
-                move_cursor_vertical(edit, -1);
-                edit.snapshot_pending = true;
-            }
-            KeyCode::Down => {
-                move_cursor_vertical(edit, 1);
-                edit.snapshot_pending = true;
-            }
-            KeyCode::Home => {
-                edit.cursor = 0;
-                edit.snapshot_pending = true;
-            }
-            KeyCode::End => {
-                edit.cursor = edit.buffer.chars().count();
-                edit.snapshot_pending = true;
-            }
-            KeyCode::Backspace => {
-                if edit.cursor > 0 {
-                    edit.maybe_push_undo_snapshot();
-                }
-                if delete_char_before(&mut edit.buffer, &mut edit.cursor) {
-                    edit.commit_buffer();
-                }
-            }
-            KeyCode::Delete => {
-                let len = edit.buffer.chars().count();
-                if edit.cursor < len {
-                    edit.maybe_push_undo_snapshot();
-                }
-                if delete_char_at(&mut edit.buffer, &mut edit.cursor) {
-                    edit.commit_buffer();
-                }
-            }
-            KeyCode::Enter => {
-                edit.maybe_push_undo_snapshot();
-                insert_char_at(&mut edit.buffer, &mut edit.cursor, '\n');
-                edit.commit_buffer();
-            }
-            KeyCode::Char(c) => {
-                if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    return;
-                }
-                edit.maybe_push_undo_snapshot();
-                insert_char_at(&mut edit.buffer, &mut edit.cursor, c);
-                edit.commit_buffer();
-            }
-            _ => {}
+        edit.maybe_push_undo_snapshot();
+        let delete = if before {
+            delete_char_before
+        } else {
+            delete_char_at
+        };
+        if delete(&mut edit.buffer, &mut edit.cursor) {
+            edit.commit_buffer();
         }
+    }
+
+    fn insert_in_edit(&mut self, c: char) {
+        let Some(edit) = self.edit.as_mut().filter(|edit| edit.is_editable()) else {
+            return;
+        };
+        edit.maybe_push_undo_snapshot();
+        insert_char_at(&mut edit.buffer, &mut edit.cursor, c);
+        edit.commit_buffer();
     }
 
     fn switch_edit_snippet(&mut self, delta: isize) {
@@ -389,43 +637,35 @@ impl App {
             return;
         };
         edit.commit_buffer();
-        let mut saved_page = None;
         if edit.dirty {
-            if let Err(err) = edit.save_to_disk() {
-                self.status = format!("edit save failed: {err:#}");
-            } else {
-                saved_page = Some(edit.page_id.clone());
-            }
+            self.save_edit();
         }
-
-        let total = edit.snippets.len() as isize;
-        if total == 0 {
+        let Some(edit) = self.edit.as_mut().filter(|edit| !edit.snippets.is_empty()) else {
             return;
-        }
-        let next = (edit.selected as isize + delta).clamp(0, total - 1) as usize;
-        edit.selected = next;
+        };
+        edit.selected = edit
+            .selected
+            .saturating_add_signed(delta)
+            .min(edit.snippets.len() - 1);
         if let Some(entry) = edit.current() {
             edit.set_buffer(entry.text.clone());
         }
         edit.follow_cursor = true;
-        if let Some(id) = saved_page {
-            self.refresh_after_edit(&id);
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::edit::{EditState, collect_snippets};
+    use super::super::plugins::PluginManager;
     use super::*;
-    use crate::edit::{EditState, collect_snippets};
-    use crate::plugins::PluginManager;
     use crate::util::LruCache;
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
     use serde_json::json;
     use std::collections::{HashMap, VecDeque};
     use std::path::PathBuf;
 
-    fn key(code: KeyCode) -> KeyEvent {
+    fn press(code: KeyCode) -> KeyEvent {
         KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,
@@ -475,6 +715,57 @@ mod tests {
             mode: Mode::List,
             show_help: false,
             status: String::new(),
+        }
+    }
+
+    #[test]
+    fn docs_list_every_binding() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/tui.md");
+        let docs = std::fs::read_to_string(path).unwrap();
+        let table = |title: &str, bindings: &[Binding]| {
+            let rows = bindings
+                .iter()
+                .map(|b| format!("| `{}` | {} |\n", b.label, b.help))
+                .collect::<String>();
+            format!("### {title}\n\n| key | action |\n|-----|--------|\n{rows}")
+        };
+        let mut tables = vec![table("list, page and backlinks", GLOBAL)];
+        for mode in [
+            Mode::List,
+            Mode::Search,
+            Mode::NewPageTitle,
+            Mode::Page,
+            Mode::PageSearch,
+            Mode::Backlinks,
+            Mode::Edit,
+        ] {
+            tables.push(table(&mode.title().to_lowercase(), bindings(mode)));
+        }
+        let expected = tables.join("\n");
+        assert!(
+            docs.contains(&expected),
+            "docs/tui.md should hold:\n{expected}"
+        );
+    }
+
+    #[test]
+    fn no_mode_binds_a_key_twice() {
+        for mode in [
+            Mode::List,
+            Mode::Search,
+            Mode::NewPageTitle,
+            Mode::Page,
+            Mode::PageSearch,
+            Mode::Backlinks,
+            Mode::Edit,
+        ] {
+            let mut seen = Vec::new();
+            for binding in bindings(mode).iter().chain(global_bindings(mode)) {
+                for (key, _) in binding.keys {
+                    assert!(!seen.contains(&key.code), "{mode:?} {:?}", key.code);
+                    seen.push(key.code);
+                }
+            }
         }
     }
 
@@ -564,7 +855,7 @@ mod tests {
         for (code, still_shown) in cases {
             let mut app = make_app();
             app.show_help = true;
-            let result = app.handle_key(key(code));
+            let result = app.handle_key(press(code));
             assert_eq!(app.show_help, still_shown, "{code:?}");
             assert!(matches!(result, KeyResult::Continue), "{code:?}");
         }
@@ -585,7 +876,7 @@ mod tests {
         for (mode, c, quits) in cases {
             let mut app = make_app_in(mode);
             assert!(!app.show_help);
-            let result = app.handle_key(key(KeyCode::Char(c)));
+            let result = app.handle_key(press(KeyCode::Char(c)));
             assert_eq!(matches!(result, KeyResult::Quit), quits, "{mode:?} {c}");
             assert_eq!(app.show_help, !quits, "{mode:?} {c}");
         }
@@ -596,7 +887,7 @@ mod tests {
     #[test]
     fn list_slash_enters_search_mode() {
         let mut app = make_app();
-        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('/')));
         assert_eq!(app.mode, Mode::Search);
         assert!(app.search.is_empty());
     }
@@ -604,7 +895,7 @@ mod tests {
     #[test]
     fn list_esc_stays_in_list() {
         let mut app = make_app();
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::List);
     }
 
@@ -622,7 +913,7 @@ mod tests {
             app.rebuild_visible_ids();
             assert!(app.visible_ids.len() >= 2);
             app.selected = start;
-            app.handle_key(key(code));
+            app.handle_key(press(code));
             assert_eq!(app.selected, expected, "{code:?} from {start}");
         }
     }
@@ -635,7 +926,7 @@ mod tests {
             return;
         }
         app.selected = 0;
-        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(press(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Page);
         assert!(app.opened.is_some());
     }
@@ -646,9 +937,9 @@ mod tests {
     fn search_typing_accumulates_chars() {
         let mut app = make_app();
         app.mode = Mode::Search;
-        app.handle_key(key(KeyCode::Char('a')));
-        app.handle_key(key(KeyCode::Char('b')));
-        app.handle_key(key(KeyCode::Char('c')));
+        app.handle_key(press(KeyCode::Char('a')));
+        app.handle_key(press(KeyCode::Char('b')));
+        app.handle_key(press(KeyCode::Char('c')));
         assert_eq!(app.search, "abc");
     }
 
@@ -657,7 +948,7 @@ mod tests {
         let mut app = make_app();
         app.mode = Mode::Search;
         app.search = "abc".to_string();
-        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(press(KeyCode::Backspace));
         assert_eq!(app.search, "ab");
     }
 
@@ -665,7 +956,7 @@ mod tests {
     fn search_backspace_on_empty_is_noop() {
         let mut app = make_app();
         app.mode = Mode::Search;
-        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(press(KeyCode::Backspace));
         assert!(app.search.is_empty());
     }
 
@@ -674,7 +965,7 @@ mod tests {
         let mut app = make_app();
         app.mode = Mode::Search;
         app.search = "query".to_string();
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::List);
         assert!(app.search.is_empty());
     }
@@ -684,7 +975,7 @@ mod tests {
         let mut app = make_app();
         app.rebuild_visible_ids();
         app.mode = Mode::Search;
-        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(press(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Page);
         assert_eq!(app.opened.as_deref(), Some(app.visible_ids[0].as_str()));
     }
@@ -698,9 +989,9 @@ mod tests {
             return;
         }
         app.selected = 0;
-        app.handle_key(key(KeyCode::Down));
+        app.handle_key(press(KeyCode::Down));
         assert_eq!(app.selected, 1);
-        app.handle_key(key(KeyCode::Up));
+        app.handle_key(press(KeyCode::Up));
         assert_eq!(app.selected, 0);
     }
 
@@ -735,7 +1026,7 @@ mod tests {
         for code in [KeyCode::Char('x'), KeyCode::Esc, KeyCode::F(1)] {
             let mut app = make_app();
             app.mode = Mode::Search;
-            let result = app.handle_key(key(code));
+            let result = app.handle_key(press(code));
             assert!(matches!(result, KeyResult::SearchTick), "{code:?}");
         }
     }
@@ -745,7 +1036,7 @@ mod tests {
     #[test]
     fn page_b_returns_to_list() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Char('b')));
+        app.handle_key(press(KeyCode::Char('b')));
         assert_eq!(app.mode, Mode::List);
     }
 
@@ -763,7 +1054,7 @@ mod tests {
             let mut app = make_app_on_page();
             let selected = app.selected;
             app.page_scroll = start;
-            app.handle_key(key(code));
+            app.handle_key(press(code));
             assert_eq!(app.page_scroll, expected, "{code:?} from {start}");
             assert_eq!(app.selected, selected, "{code:?} moved the list selection");
         }
@@ -780,7 +1071,7 @@ mod tests {
             .map(|line| line.to_string())
             .rfind(|line| !line.trim().is_empty())
             .unwrap();
-        app.handle_key(key(KeyCode::Char('G')));
+        app.handle_key(press(KeyCode::Char('G')));
         let screen = draw(&mut app, 80, 24);
         assert!(screen.contains(last.trim()), "{last:?} not on screen");
     }
@@ -805,13 +1096,13 @@ mod tests {
                 app.page_scroll = 0;
                 assert!(!draw(&mut app, 40, 12).contains("BOTTOM_SENTINEL"));
                 for code in &keys {
-                    app.handle_key(key(*code));
+                    app.handle_key(press(*code));
                 }
                 let screen = draw(&mut app, 40, 12);
                 assert!(screen.contains("BOTTOM_SENTINEL"), "{first:.20}: {keys:?}");
                 // and the view can come back up at once.
                 let bottom = app.page_scroll;
-                app.handle_key(key(KeyCode::Char('k')));
+                app.handle_key(press(KeyCode::Char('k')));
                 assert_eq!(app.page_scroll, bottom - 1, "{first:.20}: {keys:?}");
             }
         }
@@ -820,21 +1111,23 @@ mod tests {
     fn draw(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| crate::ui(frame, app)).unwrap();
+        terminal
+            .draw(|frame| crate::tui::views::ui(frame, app))
+            .unwrap();
         format!("{:?}", terminal.backend().buffer())
     }
 
     #[test]
     fn page_esc_returns_to_list() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::List);
     }
 
     #[test]
     fn page_slash_enters_page_search() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('/')));
         assert_eq!(app.mode, Mode::PageSearch);
     }
 
@@ -842,7 +1135,7 @@ mod tests {
     fn page_h_goes_back_in_history() {
         let mut app = make_app_on_page();
         // No history — should go to List.
-        app.handle_key(key(KeyCode::Char('h')));
+        app.handle_key(press(KeyCode::Char('h')));
         assert_eq!(app.mode, Mode::List);
     }
 
@@ -860,7 +1153,7 @@ mod tests {
         app.open_page(&second, true); // pushes first to history
         assert_eq!(app.opened.as_deref(), Some(second.as_str()));
 
-        app.handle_key(key(KeyCode::Char('h')));
+        app.handle_key(press(KeyCode::Char('h')));
         assert_eq!(app.opened.as_deref(), Some(first.as_str()));
         assert_eq!(app.mode, Mode::Page);
     }
@@ -869,7 +1162,7 @@ mod tests {
     fn page_tab_cycles_link_selection_forward() {
         let (_dir, mut app) = make_app_on_page_with_two_links();
         assert_eq!(app.selected_link, 0);
-        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(press(KeyCode::Tab));
         assert_eq!(app.selected_link, 1);
     }
 
@@ -877,7 +1170,7 @@ mod tests {
     fn page_backtab_cycles_link_selection_backward() {
         let (_dir, mut app) = make_app_on_page_with_two_links();
         app.selected_link = 1;
-        app.handle_key(key(KeyCode::BackTab));
+        app.handle_key(press(KeyCode::BackTab));
         assert_eq!(app.selected_link, 0);
     }
 
@@ -886,7 +1179,7 @@ mod tests {
         for code in [KeyCode::Tab, KeyCode::BackTab] {
             let mut app = make_app_on_page();
             app.selected_link = 3;
-            app.handle_key(key(code));
+            app.handle_key(press(code));
             assert_eq!(app.selected_link, 0, "{code:?}");
         }
     }
@@ -895,7 +1188,7 @@ mod tests {
     fn page_pageup_scrolls_half_page() {
         let mut app = make_app_on_page();
         app.page_scroll = 20;
-        app.handle_key(key(KeyCode::PageUp));
+        app.handle_key(press(KeyCode::PageUp));
         assert!(app.page_scroll < 20);
     }
 
@@ -903,7 +1196,7 @@ mod tests {
     fn page_pagedown_scrolls_half_page() {
         let mut app = make_app_on_page();
         app.page_scroll = 0;
-        app.handle_key(key(KeyCode::PageDown));
+        app.handle_key(press(KeyCode::PageDown));
         assert!(app.page_scroll > 0);
     }
 
@@ -914,7 +1207,7 @@ mod tests {
         let mut app = make_app();
         app.mode = Mode::Edit;
         app.edit = Some(make_edit_state());
-        let result = app.handle_key(key(KeyCode::Char('x')));
+        let result = app.handle_key(press(KeyCode::Char('x')));
         assert!(matches!(result, KeyResult::Tick));
     }
 
@@ -923,7 +1216,7 @@ mod tests {
         let mut app = make_app();
         app.mode = Mode::Edit;
         app.edit = Some(make_edit_state());
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::Page);
         assert!(app.edit.is_none());
     }
@@ -941,7 +1234,7 @@ mod tests {
             let mut edit = make_edit_state();
             edit.preview_scroll = start;
             app.edit = Some(edit);
-            app.handle_key(key(code));
+            app.handle_key(press(code));
             assert_eq!(
                 app.edit.as_ref().unwrap().preview_scroll,
                 expected,
@@ -968,7 +1261,7 @@ mod tests {
             assert_eq!(edit.buffer, "hello world");
             edit.cursor = start;
             app.edit = Some(edit);
-            app.handle_key(key(code));
+            app.handle_key(press(code));
             assert_eq!(
                 app.edit.as_ref().unwrap().cursor,
                 expected,
@@ -984,7 +1277,7 @@ mod tests {
         let mut edit = make_edit_state();
         edit.cursor = 0;
         app.edit = Some(edit);
-        app.handle_key(key(KeyCode::Char('X')));
+        app.handle_key(press(KeyCode::Char('X')));
         assert_eq!(app.edit.as_ref().unwrap().buffer, "Xhello world");
         assert_eq!(app.edit.as_ref().unwrap().cursor, 1);
     }
@@ -996,7 +1289,7 @@ mod tests {
         let mut edit = make_edit_state();
         edit.cursor = 5;
         app.edit = Some(edit);
-        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(press(KeyCode::Enter));
         assert_eq!(app.edit.as_ref().unwrap().buffer, "hello\n world");
         assert_eq!(app.edit.as_ref().unwrap().cursor, 6);
     }
@@ -1008,7 +1301,7 @@ mod tests {
         let mut edit = make_edit_state();
         edit.cursor = 1;
         app.edit = Some(edit);
-        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(press(KeyCode::Backspace));
         assert_eq!(app.edit.as_ref().unwrap().buffer, "ello world");
         assert_eq!(app.edit.as_ref().unwrap().cursor, 0);
     }
@@ -1020,7 +1313,7 @@ mod tests {
         let mut edit = make_edit_state();
         edit.cursor = 0;
         app.edit = Some(edit);
-        app.handle_key(key(KeyCode::Delete));
+        app.handle_key(press(KeyCode::Delete));
         assert_eq!(app.edit.as_ref().unwrap().buffer, "ello world");
         assert_eq!(app.edit.as_ref().unwrap().cursor, 0);
     }
@@ -1071,7 +1364,7 @@ mod tests {
             let text = edit.snippets[start].text.clone();
             edit.set_buffer(text);
             app.edit = Some(edit);
-            app.handle_key(key(code));
+            app.handle_key(press(code));
             assert_eq!(
                 app.edit.as_ref().unwrap().selected,
                 expected,
@@ -1085,7 +1378,7 @@ mod tests {
     #[test]
     fn page_shift_o_triggers_open_externally() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Char('O')));
+        app.handle_key(press(KeyCode::Char('O')));
         // Without LEPITER_OPEN_CMD set, the method prompts the user.
         assert!(app.status.contains("LEPITER_OPEN_CMD"));
     }
@@ -1093,7 +1386,7 @@ mod tests {
     #[test]
     fn list_shift_o_is_noop() {
         let mut app = make_app();
-        app.handle_key(key(KeyCode::Char('O')));
+        app.handle_key(press(KeyCode::Char('O')));
         assert!(app.status.is_empty());
     }
 
@@ -1102,9 +1395,9 @@ mod tests {
     #[test]
     fn page_to_edit_to_page_roundtrip() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Char('e')));
+        app.handle_key(press(KeyCode::Char('e')));
         assert_eq!(app.mode, Mode::Edit);
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::Page);
     }
 
@@ -1119,7 +1412,7 @@ mod tests {
         ];
         for (mode, code) in cases {
             let mut app = make_app_in(mode);
-            let result = app.handle_key(key(code));
+            let result = app.handle_key(press(code));
             assert!(matches!(result, KeyResult::Tick), "{mode:?} {code:?}");
         }
     }
@@ -1130,7 +1423,7 @@ mod tests {
     fn list_g_does_not_change_scroll() {
         let mut app = make_app();
         app.page_scroll = 42;
-        app.handle_key(key(KeyCode::Char('g')));
+        app.handle_key(press(KeyCode::Char('g')));
         // 'g' only works in Page mode; in List, it's a no-op.
         assert_eq!(app.page_scroll, 42);
     }
@@ -1140,9 +1433,9 @@ mod tests {
     #[test]
     fn page_search_accumulates_chars() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Char('/')));
-        app.handle_key(key(KeyCode::Char('h')));
-        app.handle_key(key(KeyCode::Char('e')));
+        app.handle_key(press(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('h')));
+        app.handle_key(press(KeyCode::Char('e')));
         assert_eq!(app.page_search, "he");
         assert_eq!(app.page_search_needle, "he");
     }
@@ -1150,19 +1443,19 @@ mod tests {
     #[test]
     fn page_search_backspace_removes_char() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Char('/')));
-        app.handle_key(key(KeyCode::Char('a')));
-        app.handle_key(key(KeyCode::Char('b')));
-        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(press(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('a')));
+        app.handle_key(press(KeyCode::Char('b')));
+        app.handle_key(press(KeyCode::Backspace));
         assert_eq!(app.page_search, "a");
     }
 
     #[test]
     fn page_search_esc_clears_and_returns_to_page() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Char('/')));
-        app.handle_key(key(KeyCode::Char('x')));
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('x')));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::Page);
         assert!(app.page_search.is_empty());
         assert!(app.page_search_needle.is_empty());
@@ -1171,9 +1464,9 @@ mod tests {
     #[test]
     fn page_search_enter_returns_to_page_with_search_active() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Char('/')));
-        app.handle_key(key(KeyCode::Char('t')));
-        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(press(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('t')));
+        app.handle_key(press(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Page);
         // Search needle should be preserved after Enter.
         assert_eq!(app.page_search_needle, "t");
@@ -1182,8 +1475,8 @@ mod tests {
     #[test]
     fn page_search_returns_continue() {
         let mut app = make_app_on_page();
-        app.handle_key(key(KeyCode::Char('/')));
-        let result = app.handle_key(key(KeyCode::Char('x')));
+        app.handle_key(press(KeyCode::Char('/')));
+        let result = app.handle_key(press(KeyCode::Char('x')));
         assert!(matches!(result, KeyResult::Continue));
     }
 
@@ -1191,17 +1484,17 @@ mod tests {
     fn page_esc_clears_active_search_before_going_to_list() {
         let mut app = make_app_on_page();
         // Enter page search and confirm with Enter
-        app.handle_key(key(KeyCode::Char('/')));
-        app.handle_key(key(KeyCode::Char('t')));
-        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(press(KeyCode::Char('/')));
+        app.handle_key(press(KeyCode::Char('t')));
+        app.handle_key(press(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Page);
         assert!(!app.page_search_needle.is_empty());
         // First Esc clears the search but stays in Page mode.
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::Page);
         assert!(app.page_search_needle.is_empty());
         // Second Esc goes to list.
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::List);
     }
 
@@ -1209,7 +1502,7 @@ mod tests {
     fn page_n_without_search_is_noop() {
         let mut app = make_app_on_page();
         let scroll_before = app.page_scroll;
-        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(press(KeyCode::Char('n')));
         assert_eq!(app.page_scroll, scroll_before);
     }
 
@@ -1220,14 +1513,14 @@ mod tests {
         app.page_search_needle = "test".to_string();
         app.page_search_match_lines = vec![5, 10, 20];
         app.page_search_current = 0;
-        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(press(KeyCode::Char('n')));
         assert_eq!(app.page_search_current, 1);
         assert_eq!(app.page_scroll, 10);
-        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(press(KeyCode::Char('n')));
         assert_eq!(app.page_search_current, 2);
         assert_eq!(app.page_scroll, 20);
         // Wraps around.
-        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(press(KeyCode::Char('n')));
         assert_eq!(app.page_search_current, 0);
         assert_eq!(app.page_scroll, 5);
     }
@@ -1239,10 +1532,10 @@ mod tests {
         app.page_search_match_lines = vec![5, 10, 20];
         app.page_search_current = 0;
         // N (shift-n) goes backward, wrapping to end.
-        app.handle_key(key(KeyCode::Char('N')));
+        app.handle_key(press(KeyCode::Char('N')));
         assert_eq!(app.page_search_current, 2);
         assert_eq!(app.page_scroll, 20);
-        app.handle_key(key(KeyCode::Char('N')));
+        app.handle_key(press(KeyCode::Char('N')));
         assert_eq!(app.page_search_current, 1);
         assert_eq!(app.page_scroll, 10);
     }
@@ -1268,7 +1561,7 @@ mod tests {
     fn page_shift_b_shows_backlinks_or_status() {
         let mut app = make_app_on_page();
         assert_eq!(app.opened.as_deref(), Some("fixture-page-alpha"));
-        app.handle_key(key(KeyCode::Char('B')));
+        app.handle_key(press(KeyCode::Char('B')));
         assert_eq!(app.mode, Mode::Backlinks);
         assert_eq!(app.backlink_ids, vec!["fixture-page-beta".to_string()]);
     }
@@ -1278,7 +1571,7 @@ mod tests {
         let mut app = make_app_on_page();
         app.mode = Mode::Backlinks;
         app.backlink_ids = vec!["dummy".to_string()];
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::Page);
     }
 
@@ -1289,10 +1582,10 @@ mod tests {
         app.backlink_ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         app.backlink_selected = 0;
 
-        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(press(KeyCode::Char('j')));
         assert_eq!(app.backlink_selected, 1);
 
-        app.handle_key(key(KeyCode::Char('k')));
+        app.handle_key(press(KeyCode::Char('k')));
         assert_eq!(app.backlink_selected, 0);
     }
 
@@ -1303,10 +1596,10 @@ mod tests {
         app.backlink_ids = vec!["a".to_string()];
         app.backlink_selected = 0;
 
-        app.handle_key(key(KeyCode::Char('k')));
+        app.handle_key(press(KeyCode::Char('k')));
         assert_eq!(app.backlink_selected, 0);
 
-        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(press(KeyCode::Char('j')));
         assert_eq!(app.backlink_selected, 0); // only 1 item
     }
 
@@ -1314,7 +1607,7 @@ mod tests {
     fn backlinks_returns_tick() {
         let mut app = make_app();
         app.mode = Mode::Backlinks;
-        let result = app.handle_key(key(KeyCode::Char('j')));
+        let result = app.handle_key(press(KeyCode::Char('j')));
         assert!(matches!(result, KeyResult::Tick));
     }
 
@@ -1323,7 +1616,7 @@ mod tests {
     #[test]
     fn list_n_enters_new_page_title_mode() {
         let mut app = make_app();
-        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(press(KeyCode::Char('n')));
         assert_eq!(app.mode, Mode::NewPageTitle);
         assert!(app.new_page_title.is_empty());
     }
@@ -1332,8 +1625,8 @@ mod tests {
     fn new_page_title_typing_accumulates() {
         let mut app = make_app();
         app.mode = Mode::NewPageTitle;
-        app.handle_key(key(KeyCode::Char('H')));
-        app.handle_key(key(KeyCode::Char('i')));
+        app.handle_key(press(KeyCode::Char('H')));
+        app.handle_key(press(KeyCode::Char('i')));
         assert_eq!(app.new_page_title, "Hi");
     }
 
@@ -1342,7 +1635,7 @@ mod tests {
         let mut app = make_app();
         app.mode = Mode::NewPageTitle;
         app.new_page_title = "abc".to_string();
-        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(press(KeyCode::Backspace));
         assert_eq!(app.new_page_title, "ab");
     }
 
@@ -1351,7 +1644,7 @@ mod tests {
         let mut app = make_app();
         app.mode = Mode::NewPageTitle;
         app.new_page_title = "something".to_string();
-        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(press(KeyCode::Esc));
         assert_eq!(app.mode, Mode::List);
         assert!(app.new_page_title.is_empty());
     }
@@ -1360,7 +1653,7 @@ mod tests {
     fn new_page_title_empty_enter_returns_to_list() {
         let mut app = make_app();
         app.mode = Mode::NewPageTitle;
-        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(press(KeyCode::Enter));
         assert_eq!(app.mode, Mode::List);
     }
 
@@ -1368,7 +1661,7 @@ mod tests {
     fn new_page_title_returns_tick() {
         let mut app = make_app();
         app.mode = Mode::NewPageTitle;
-        let result = app.handle_key(key(KeyCode::Char('x')));
+        let result = app.handle_key(press(KeyCode::Char('x')));
         assert!(matches!(result, KeyResult::Tick));
     }
 

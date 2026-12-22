@@ -41,6 +41,7 @@ mod model;
 mod parse;
 mod properties;
 mod render;
+mod search;
 #[cfg(test)]
 mod test_dir;
 mod time;
@@ -69,9 +70,10 @@ pub use parse::{
 pub use properties::KbProperties;
 pub use render::{
     BlockEscaping, closes_fence, escape_block_start, is_standalone_link, normalize_line_ends,
-    normalize_text, open_fence, page_content_contains, parse_standalone_link, render_nodes_to_text,
+    normalize_text, open_fence, parse_standalone_link, render_nodes_to_text,
     render_nodes_to_text_with, render_page_to_text, unescape_block_start,
 };
+pub use search::{PageText, find_ignore_case, page_content_contains};
 pub use time::Timestamp;
 pub use util::extract_link_targets;
 

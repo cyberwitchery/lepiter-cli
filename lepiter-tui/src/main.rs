@@ -59,12 +59,12 @@ use crate::render::{
     RenderedPage, highlight_page_search, highlight_selected_link_markers, render_page,
     sanitize_for_terminal,
 };
-use crate::util::{LruCache, cache_limit_from_env, lower_byte_to_raw_byte, matching_snippet};
+use crate::util::{LruCache, cache_limit_from_env, matching_snippet};
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEventKind};
 use lepiter_core::{
-    KnowledgeBaseIndex, LinkTargetKind, Page, PageId, PageMeta, SearchMatchKind,
-    render_page_to_text,
+    KnowledgeBaseIndex, LinkTargetKind, Page, PageId, PageMeta, PageText, SearchMatchKind,
+    find_ignore_case,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -81,12 +81,6 @@ enum Mode {
     Backlinks,
     Edit,
     NewPageTitle,
-}
-
-#[derive(Debug, Clone)]
-struct IndexedPageText {
-    raw: String,
-    lower: String,
 }
 
 struct App {
@@ -107,7 +101,7 @@ struct App {
     search: String,
     search_needle: String,
     search_hit_kind: HashMap<PageId, SearchMatchKind>,
-    text_index: LruCache<String, IndexedPageText>,
+    text_index: LruCache<String, PageText>,
     text_index_queue: VecDeque<PageId>,
     history: VecDeque<PageId>,
     page_search: String,
@@ -202,7 +196,7 @@ impl App {
                 if hit_kind.contains_key(id) {
                     continue;
                 }
-                if text.lower.contains(&self.search_needle) {
+                if text.contains(&self.search_needle) {
                     hit_kind.insert(id.clone(), SearchMatchKind::Content);
                 }
             }
@@ -345,14 +339,7 @@ impl App {
             self.parsed_cache.insert(id.to_string(), Arc::clone(&page));
             let rendered = render_page(&page, &mut self.plugins);
             self.rendered_cache.insert(id.to_string(), rendered);
-            let raw = render_page_to_text(&page);
-            self.text_index.insert(
-                id.to_string(),
-                IndexedPageText {
-                    raw: raw.clone(),
-                    lower: raw.to_lowercase(),
-                },
-            );
+            self.text_index.insert(id.to_string(), PageText::new(&page));
         }
         self.index.update_backlinks_for(id);
     }
@@ -531,12 +518,11 @@ impl App {
             let Ok(page) = self.get_or_load_page(&id) else {
                 continue;
             };
-            let raw = render_page_to_text(&page);
-            let lower = raw.to_lowercase();
-            if lower.contains(&self.search_needle) {
+            let text = PageText::new(&page);
+            if text.contains(&self.search_needle) {
                 changed = true;
             }
-            self.text_index.insert(id, IndexedPageText { raw, lower });
+            self.text_index.insert(id, text);
         }
 
         if changed {
@@ -545,8 +531,8 @@ impl App {
     }
 
     fn snippet_for(&self, id: &str) -> Option<String> {
-        let text = self.text_index.peek(id)?;
-        matching_snippet(&text.raw, &self.search_needle)
+        let (text, matched) = self.text_index.peek(id)?.find(&self.search_needle)?;
+        matching_snippet(text, matched)
     }
 
     fn jump_to_search_match(&mut self, id: &str) {
@@ -708,16 +694,12 @@ fn highlight_search_match(text: &str, query: &str) -> Line<'static> {
     if needle.is_empty() {
         return Line::raw(text.to_string());
     }
-    let lower_text = text.to_lowercase();
-    let lower_needle = needle.to_lowercase();
-    let Some(pos) = lower_text.find(&lower_needle) else {
+    let Some(found) = find_ignore_case(text, needle) else {
         return Line::raw(text.to_string());
     };
-    let start_byte = lower_byte_to_raw_byte(text, pos);
-    let end_byte = lower_byte_to_raw_byte(text, pos + lower_needle.len());
-    let before = &text[..start_byte];
-    let matched = &text[start_byte..end_byte];
-    let after = &text[end_byte..];
+    let before = &text[..found.start];
+    let matched = &text[found.clone()];
+    let after = &text[found.end..];
     let style = Style::default()
         .bg(Color::Yellow)
         .fg(Color::Black)

@@ -2,8 +2,8 @@
 //! code highlighting.
 
 use lepiter_core::{
-    LinkKind, Node, Page, PageId, normalize_line_ends, normalize_text, parse_heading,
-    past_backtick_run, scan_inline_links,
+    LinkKind, Node, Page, PageId, find_ignore_case, normalize_line_ends, normalize_text,
+    parse_heading, past_backtick_run, scan_inline_links,
 };
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -11,7 +11,6 @@ use ratatui::text::{Line, Span};
 use crate::highlight::{CodeToken, tokenize_code_block};
 use crate::inline::{InlineElement, parse_inline};
 use crate::plugins::{PluginManager, PluginRender};
-use crate::util::lower_byte_to_raw_byte;
 
 #[derive(Debug, Clone)]
 pub struct LinkTarget {
@@ -517,7 +516,6 @@ pub fn highlight_page_search(
     if needle.is_empty() {
         return lines.to_vec();
     }
-    let lower_needle = needle.to_lowercase();
     let active_style = Style::default()
         .bg(Color::Yellow)
         .fg(Color::Black)
@@ -526,43 +524,28 @@ pub fn highlight_page_search(
 
     let mut out = Vec::with_capacity(lines.len());
     for (line_idx, line) in lines.iter().enumerate() {
-        let full_text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        let lower_text = full_text.to_lowercase();
-        if !lower_text.contains(&lower_needle) {
-            out.push(line.clone());
-            continue;
-        }
         let is_current = current_match_line == Some(line_idx);
         let style = if is_current {
             active_style
         } else {
             passive_style
         };
-        out.push(highlight_all_in_line(line, &lower_needle, style));
+        out.push(highlight_all_in_line(line, needle, style));
     }
     out
 }
 
-/// Highlight every occurrence of `needle` (lowercase) within a single line.
-fn highlight_all_in_line(
-    line: &Line<'static>,
-    lower_needle: &str,
-    match_style: Style,
-) -> Line<'static> {
+/// Highlight every occurrence of `needle` within a single line, ignoring case.
+fn highlight_all_in_line(line: &Line<'static>, needle: &str, match_style: Style) -> Line<'static> {
     // Find all needle positions in the full text and split spans around them.
     let full_text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    let lower_text = full_text.to_lowercase();
 
-    // Collect match byte ranges in the original text.
+    // Collect match byte ranges in the text.
     let mut match_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut search_start = 0;
-    while let Some(pos) = lower_text[search_start..].find(lower_needle) {
-        let abs_start = search_start + pos;
-        let abs_end = abs_start + lower_needle.len();
-        let raw_start = lower_byte_to_raw_byte(&full_text, abs_start);
-        let raw_end = lower_byte_to_raw_byte(&full_text, abs_end);
-        match_ranges.push((raw_start, raw_end));
-        search_start = abs_end;
+    let mut from = 0;
+    while let Some(found) = find_ignore_case(&full_text[from..], needle) {
+        match_ranges.push((from + found.start, from + found.end));
+        from += found.end;
     }
     if match_ranges.is_empty() {
         return line.clone();

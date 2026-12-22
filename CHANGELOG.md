@@ -7,6 +7,8 @@ all notable changes to this project are documented in this file.
 ### added
 - `lepiter-core`: `KnowledgeBaseIndex::open`, `KnowledgeBaseIndex::properties`
   (what `lepiter.properties` says, as `KbProperties`) and `PageMeta::from_file`
+- `lepiter-core`: `PageText`, the searchable text of a page, and
+  `find_ignore_case`
 
 ### deprecated
 - `lepiter-core`: `KnowledgeBase` (use `KnowledgeBaseIndex::open`),
@@ -14,6 +16,9 @@ all notable changes to this project are documented in this file.
   `find_duplicate_ids` (use `duplicate_ids`)
 
 ### changed
+- the reader's search and `search --full-text` match page content the same way:
+  each block's own text, without markdown markers, and never across two blocks.
+  a match's snippet comes from the block it is in, so every content hit has one
 - **breaking**, `lepiter-core`: `KnowledgeBaseIndex`'s `pages`, `sorted_ids`,
   `index_issues` and `duplicate_ids` fields are private; read them with
   `page`, `page_count`, `sorted_pages`, `sorted_ids`, `index_issues` and

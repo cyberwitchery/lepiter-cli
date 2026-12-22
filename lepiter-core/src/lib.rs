@@ -37,6 +37,7 @@
 
 mod index;
 mod inline;
+mod markdown;
 mod model;
 mod parse;
 mod properties;
@@ -61,6 +62,7 @@ pub use inline::{
     code_span_at, past_backtick_run, rewrite_inline_links, scan_inline_links, tokenize_inline,
     unescape,
 };
+pub use markdown::{FrontmatterError, MarkdownPage, page_to_markdown};
 pub use model::{
     AttachmentError, AttachmentResolver, LinkTargetKind, Node, Page, PageId, PageMeta, ParseIssue,
     ResolvedAttachment, SearchHit, SearchMatchKind, TitleResolution,
@@ -71,9 +73,8 @@ pub use parse::{
 };
 pub use properties::KbProperties;
 pub use render::{
-    BlockEscaping, closes_fence, escape_block_start, is_standalone_link, normalize_line_ends,
-    normalize_text, open_fence, parse_standalone_link, render_nodes_to_text,
-    render_nodes_to_text_with, render_page_to_text, unescape_block_start,
+    closes_fence, normalize_line_ends, normalize_text, open_fence, render_nodes_to_text,
+    render_page_to_text,
 };
 pub use search::{PageText, find_ignore_case, page_content_contains};
 pub use snippet::{

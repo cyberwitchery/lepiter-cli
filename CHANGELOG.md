@@ -4,7 +4,14 @@ all notable changes to this project are documented in this file.
 
 ## unreleased
 
+### changed
+- `import` says how many of the pages it wrote replaced an existing file
+
 ### fixed
+- `import` writes each page atomically, as the editor does, so an interrupted
+  run leaves no half-written page
+- saving from the editor keeps the page file's permissions, and a new page gets
+  the default ones; both used to end up readable by the owner only
 - `info`, `ids`, `links`, `show` and `tags` stop quietly when the reader closes
   the pipe, as in `lepiter-cli links | head`, instead of panicking
 - a command whose output cannot be written, say on a full disk, exits with an

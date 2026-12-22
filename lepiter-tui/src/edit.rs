@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use lepiter_core::{
     Node, PageId, extract_type, is_code_snippet, normalize_text, parse_heading, parse_node_from_raw,
 };
 
+use crate::page_file::write_page;
 use crate::plugins::PluginManager;
 use crate::render::{
     heading_style, parse_inline_annotations, render_code_block, render_node, sanitize_for_terminal,
@@ -227,28 +228,7 @@ impl EditState {
 
     pub fn save_to_disk(&mut self) -> Result<()> {
         self.touch_edit_time();
-        let bytes = serde_json::to_vec_pretty(&self.raw)?;
-
-        serde_json::from_slice::<Value>(&bytes)
-            .context("BUG: serialized page JSON failed re-parse validation")?;
-
-        // Write to a temporary file in the same directory (same filesystem),
-        // then atomically rename over the target path.  This avoids corruption
-        // if the process crashes or the disk fills mid-write.
-        let dir = self
-            .path
-            .parent()
-            .context("page path has no parent directory")?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)
-            .with_context(|| format!("failed to create temp file in {}", dir.display()))?;
-        tmp.write_all(&bytes)
-            .with_context(|| format!("failed to write temp file for {}", self.path.display()))?;
-        tmp.as_file()
-            .sync_all()
-            .with_context(|| format!("failed to fsync temp file for {}", self.path.display()))?;
-        tmp.persist(&self.path)
-            .with_context(|| format!("failed to persist temp file to {}", self.path.display()))?;
-
+        write_page(&self.path, &self.raw)?;
         self.dirty = false;
         Ok(())
     }

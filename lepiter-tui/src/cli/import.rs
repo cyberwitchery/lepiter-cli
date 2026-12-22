@@ -10,11 +10,13 @@ use lepiter_core::{
 use serde_json::json;
 
 use super::{ArgSpec, parse_args};
+use crate::page_file::{page_json, write_page};
 
 const SPEC: ArgSpec<'static> = ArgSpec {
     usage: "usage: lepiter-cli import <input-dir> [kb-path]\n\n\
             converts exported markdown files (with yaml frontmatter) back\n\
-            into lepiter page json files. reverses the `export` subcommand.\n\n\
+            into lepiter page json files. reverses the `export` subcommand.\n\
+            a page file already there under the same id is replaced.\n\n\
             page content survives the round trip, with these exceptions:\n  \
             - binary attachments (images, etc.) are not copied. picture\n    \
             snippet references are preserved but the files must be\n    \
@@ -115,18 +117,17 @@ pub fn run_import(args: Vec<String>) -> Result<()> {
         .with_context(|| format!("failed to create output directory {}", kb_path.display()))?;
 
     let mut imported = 0usize;
+    let mut replaced = 0usize;
 
     for (content, fm) in &md_files {
         let body = strip_frontmatter(content);
         let snippets = parse_markdown_body(body, &slug_to_id);
 
-        let page_json = build_page_json(fm, &snippets);
+        let page = build_page_json(fm, &snippets);
         let out_path = kb_path.join(format!("{}.lepiter", fm.id));
 
-        let bytes = serde_json::to_vec_pretty(&page_json)
-            .with_context(|| format!("failed to serialize page {}", fm.id))?;
-        fs::write(&out_path, bytes)
-            .with_context(|| format!("failed to write {}", out_path.display()))?;
+        replaced += usize::from(out_path.exists());
+        write_page(&out_path, &page)?;
 
         imported += 1;
 
@@ -140,6 +141,9 @@ pub fn run_import(args: Vec<String>) -> Result<()> {
     }
 
     eprintln!("imported {imported} pages to {}", kb_path.display());
+    if replaced > 0 {
+        eprintln!("{replaced} of them replaced an existing page file");
+    }
 
     Ok(())
 }
@@ -1021,39 +1025,18 @@ fn list_item_json(blocks: &[Snippet]) -> serde_json::Value {
 }
 
 fn build_page_json(fm: &Frontmatter, snippets: &[Snippet]) -> serde_json::Value {
-    let mut items: Vec<serde_json::Value> = snippets.iter().map(snippet_json).collect();
-
-    if items.is_empty() {
-        items.push(json!({ "__type": "textSnippet", "string": "" }));
-    }
-
-    let mut page = json!({
-        "uid": { "uuid": &fm.id },
-        "pageType": { "title": &fm.title },
-        "children": { "items": items }
-    });
-
-    if !fm.tags.is_empty() {
-        page["tags"] = json!(fm.tags);
-    }
-
-    if let Some(updated) = &fm.updated_at {
-        match lepiter_core::Timestamp::parse_rfc3339(updated) {
-            Some(_) => {
-                page["editTime"] = json!({
-                    "time": { "dateAndTimeString": updated }
-                });
-            }
-            None => {
-                eprintln!(
-                    "warning: ignoring unparseable updated_at {updated:?} for page {} (expected RFC 3339)",
-                    fm.id
-                );
-            }
+    let updated_at = fm.updated_at.as_deref().filter(|updated| {
+        let valid = lepiter_core::Timestamp::parse_rfc3339(updated).is_some();
+        if !valid {
+            eprintln!(
+                "warning: ignoring unparseable updated_at {updated:?} for page {} (expected RFC 3339)",
+                fm.id
+            );
         }
-    }
-
-    page
+        valid
+    });
+    let items = snippets.iter().map(snippet_json).collect();
+    page_json(&fm.id, &fm.title, &fm.tags, updated_at, items)
 }
 
 #[cfg(test)]

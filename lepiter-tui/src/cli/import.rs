@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use lepiter_core::{
-    LinkKind, closes_fence, language_to_snippet_type, open_fence, parse_standalone_link,
-    rewrite_inline_links, unescape_block_start,
+    LinkKind, SnippetType, closes_fence, open_fence, parse_standalone_link, rewrite_inline_links,
+    unescape_block_start,
 };
 use serde_json::json;
 
@@ -942,29 +942,16 @@ fn rewrite_links_to_internal(text: &str, slug_to_id: &HashMap<String, String>) -
     })
 }
 
-fn snippet_type_for_language(lang: &str) -> &str {
-    // elementSnippet renders as an `element` fence through its own parse path
-    // (it is not a code snippet), so map it back explicitly to keep it
-    // round-tripping. every other code language comes from the shared table.
-    if lang == "element" {
-        return "elementSnippet";
-    }
-    language_to_snippet_type(lang).unwrap_or("textSnippet")
-}
-
 fn build_code_snippet_json(language: &Option<String>, code: &str) -> serde_json::Value {
-    let typ = language
-        .as_deref()
-        .map(snippet_type_for_language)
-        .unwrap_or("textSnippet");
-
-    if typ == "textSnippet" {
-        // for unrecognized languages, store as text with code fence markers
-        let lang_str = language.as_deref().unwrap_or("");
-        let text = format!("```{lang_str}\n{code}\n```");
-        json!({ "__type": "textSnippet", "string": text })
-    } else {
-        json!({ "__type": typ, "code": code })
+    let lang = language.as_deref().unwrap_or("");
+    match SnippetType::for_language(lang) {
+        Some(typ) => {
+            let mut snippet = json!({ "__type": typ.name });
+            snippet[typ.fields[0]] = json!(code);
+            snippet
+        }
+        // an unrecognized language is stored as text with its code fence markers
+        None => json!({ "__type": "textSnippet", "string": format!("```{lang}\n{code}\n```") }),
     }
 }
 
@@ -1994,31 +1981,49 @@ mod tests {
 
     #[test]
     fn snippet_type_mapping() {
-        assert_eq!(snippet_type_for_language("python"), "pythonSnippet");
-        assert_eq!(snippet_type_for_language("pharo"), "pharoSnippet");
-        assert_eq!(snippet_type_for_language("javascript"), "javascriptSnippet");
-        assert_eq!(snippet_type_for_language("json"), "jsonSnippet");
-        assert_eq!(snippet_type_for_language("yaml"), "yamlSnippet");
         assert_eq!(
-            snippet_type_for_language("shellcommand"),
-            "shellCommandSnippet"
+            lepiter_core::language_to_snippet_type("python"),
+            Some("pythonSnippet")
         );
         assert_eq!(
-            snippet_type_for_language("robocodermetamodel"),
-            "robocoderMetamodelSnippet"
+            lepiter_core::language_to_snippet_type("pharo"),
+            Some("pharoSnippet")
+        );
+        assert_eq!(
+            lepiter_core::language_to_snippet_type("javascript"),
+            Some("javascriptSnippet")
+        );
+        assert_eq!(
+            lepiter_core::language_to_snippet_type("json"),
+            Some("jsonSnippet")
+        );
+        assert_eq!(
+            lepiter_core::language_to_snippet_type("yaml"),
+            Some("yamlSnippet")
+        );
+        assert_eq!(
+            lepiter_core::language_to_snippet_type("shellcommand"),
+            Some("shellCommandSnippet")
+        );
+        assert_eq!(
+            lepiter_core::language_to_snippet_type("robocodermetamodel"),
+            Some("robocoderMetamodelSnippet")
         );
         // elementSnippet round-trips through the `element` fence.
-        assert_eq!(snippet_type_for_language("element"), "elementSnippet");
-        assert_eq!(snippet_type_for_language("unknown"), "textSnippet");
-        assert_eq!(snippet_type_for_language("example"), "textSnippet");
-        assert_eq!(snippet_type_for_language("changes"), "textSnippet");
+        assert_eq!(
+            lepiter_core::language_to_snippet_type("element"),
+            Some("elementSnippet")
+        );
+        assert_eq!(lepiter_core::language_to_snippet_type("unknown"), None);
+        assert_eq!(lepiter_core::language_to_snippet_type("example"), None);
+        assert_eq!(lepiter_core::language_to_snippet_type("changes"), None);
     }
 
     #[test]
     fn shell_fences_map_to_text_snippet() {
-        assert_eq!(snippet_type_for_language("bash"), "textSnippet");
-        assert_eq!(snippet_type_for_language("sh"), "textSnippet");
-        assert_eq!(snippet_type_for_language("shell"), "textSnippet");
+        assert_eq!(lepiter_core::language_to_snippet_type("bash"), None);
+        assert_eq!(lepiter_core::language_to_snippet_type("sh"), None);
+        assert_eq!(lepiter_core::language_to_snippet_type("shell"), None);
     }
 
     #[test]

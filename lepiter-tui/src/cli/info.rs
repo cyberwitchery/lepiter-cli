@@ -3,7 +3,9 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use lepiter_core::{BrokenLink, KnowledgeBaseIndex, PageId, ParseIssue};
+use lepiter_core::{
+    BrokenLink, KnowledgeBaseIndex, PageId, ParseIssue, collect_snippet_types_in_file,
+};
 use serde::Serialize;
 
 use super::output::{BrokenLinkJson, PageRefJson, print, title_or_id, write_json};
@@ -101,8 +103,6 @@ struct KbInfo<'a> {
 }
 
 fn compute_detailed_info(index: &KnowledgeBaseIndex, toc_page_id: Option<&str>) -> DetailedInfo {
-    use lepiter_core::collect_node_types_in_file;
-
     let analysis = index.scan_all_pages();
     let orphan_ids = index.orphan_ids(&analysis.linked_pages, toc_page_id);
 
@@ -121,11 +121,9 @@ fn compute_detailed_info(index: &KnowledgeBaseIndex, toc_page_id: Option<&str>) 
             Some(m) => m,
             None => continue,
         };
-        if let Ok(types) = collect_node_types_in_file(&meta.path) {
+        if let Ok(types) = collect_snippet_types_in_file(&meta.path) {
             for (typ, count) in types {
-                if is_snippet_type(&typ) {
-                    *snippet_totals.entry(typ).or_insert(0) += count;
-                }
+                *snippet_totals.entry(typ).or_insert(0) += count;
             }
         }
     }
@@ -138,12 +136,6 @@ fn compute_detailed_info(index: &KnowledgeBaseIndex, toc_page_id: Option<&str>) 
         orphan_ids,
         snippet_types,
     }
-}
-
-/// Returns true if the type string looks like a snippet type (as opposed to
-/// a container type like "page" or "snippets").
-fn is_snippet_type(typ: &str) -> bool {
-    typ.ends_with("Snippet") || typ.ends_with("Rewrite") || typ.ends_with("snippet")
 }
 
 fn write_kb_info_text(out: &mut impl Write, info: &KbInfo<'_>) -> io::Result<()> {
@@ -291,27 +283,6 @@ fn write_kb_info_json(out: &mut impl Write, info: &KbInfo<'_>) -> io::Result<()>
 mod tests {
     use super::*;
     use crate::test_util::make_test_kb;
-
-    // --- is_snippet_type ---
-
-    #[test]
-    fn is_snippet_type_cases() {
-        let cases = [
-            ("textSnippet", true),
-            ("pharoSnippet", true),
-            ("codeSnippet", true),
-            ("pythonSnippet", true),
-            ("codesnippet", true),
-            ("pharoRewrite", true),
-            ("someRewrite", true),
-            ("page", false),
-            ("snippets", false),
-            ("children", false),
-        ];
-        for (typ, expected) in cases {
-            assert_eq!(is_snippet_type(typ), expected, "{typ}");
-        }
-    }
 
     // --- compute_detailed_info ---
 

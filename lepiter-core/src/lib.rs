@@ -42,6 +42,7 @@ mod parse;
 mod properties;
 mod render;
 mod search;
+mod snippet;
 #[cfg(test)]
 mod test_dir;
 mod time;
@@ -64,8 +65,8 @@ pub use model::{
     ResolvedAttachment, SearchHit, SearchMatchKind, TitleResolution,
 };
 pub use parse::{
-    collect_node_types_in_file, extract_type, is_code_snippet, language_to_snippet_type,
-    parse_heading, parse_node_from_raw,
+    collect_node_types_in_file, collect_snippet_types_in_file, extract_type, parse_heading,
+    parse_node_from_raw,
 };
 pub use properties::KbProperties;
 pub use render::{
@@ -74,6 +75,9 @@ pub use render::{
     render_nodes_to_text_with, render_page_to_text, unescape_block_start,
 };
 pub use search::{PageText, find_ignore_case, page_content_contains};
+pub use snippet::{
+    SNIPPET_TYPES, SnippetKind, SnippetType, is_code_snippet, language_to_snippet_type,
+};
 pub use time::Timestamp;
 pub use util::extract_link_targets;
 

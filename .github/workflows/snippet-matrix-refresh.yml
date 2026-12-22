@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       kb_path:
-        description: "knowledge base path (defaults to checked-in fixture corpus)"
+        description: "knowledge base path (defaults to checked-in GT book pages)"
         required: false
-        default: "lepiter-core/tests/fixtures/corpus"
+        default: "lepiter-core/tests/fixtures/gt-book"
 
 permissions:
   contents: read

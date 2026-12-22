@@ -13,7 +13,8 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 
 use lepiter_core::{
-    Node, PageId, extract_type, is_code_snippet, normalize_text, parse_heading, parse_node_from_raw,
+    Node, PageId, SnippetType, extract_type, is_code_snippet, normalize_text, parse_heading,
+    parse_node_from_raw,
 };
 
 use crate::page_file::write_page;
@@ -279,22 +280,18 @@ pub fn collect_snippets(raw: &Value, path: Vec<usize>, out: &mut Vec<SnippetEntr
         let mut current_path = path.clone();
         current_path.push(idx);
         let typ = extract_type(item).unwrap_or("<missing-type>").to_string();
-        let (editable, field) = editable_field(&typ, item);
-        let text = if let Some(field) = field.as_ref() {
-            item.get(field)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        } else {
-            snippet_preview(item)
+        let field = editable_field(&typ, item);
+        let text = match field {
+            Some(field) => item.get(field).and_then(Value::as_str),
+            None => SnippetType::of(&typ).and_then(|known| known.text(item)),
         };
-        let text = normalize_text(&text);
+        let text = normalize_text(text.unwrap_or_default());
         out.push(SnippetEntry {
             path: current_path.clone(),
             typ,
-            field,
+            field: field.map(str::to_string),
             text,
-            editable,
+            editable: field.is_some(),
             undo: VecDeque::new(),
         });
 
@@ -302,40 +299,10 @@ pub fn collect_snippets(raw: &Value, path: Vec<usize>, out: &mut Vec<SnippetEntr
     }
 }
 
-/// Field names that may hold text-snippet content, in priority order.
-const TEXT_FIELDS: &[&str] = &["string", "text", "content"];
-/// Field names that may hold code-snippet content, in priority order.
-const CODE_FIELDS: &[&str] = &["code", "source"];
-
-pub fn editable_field(typ: &str, item: &Value) -> (bool, Option<String>) {
-    if typ == "textSnippet" {
-        let field = pick_first_field(item, TEXT_FIELDS).unwrap_or("string");
-        return (true, Some(field.to_string()));
-    }
-
-    if is_code_snippet(typ) {
-        let field = pick_first_field(item, CODE_FIELDS).unwrap_or("code");
-        return (true, Some(field.to_string()));
-    }
-
-    (false, None)
-}
-
-fn pick_first_field<'a>(item: &'a Value, fields: &[&'a str]) -> Option<&'a str> {
-    for field in fields {
-        if item.get(*field).and_then(Value::as_str).is_some() {
-            return Some(*field);
-        }
-    }
-    None
-}
-
-fn snippet_preview(item: &Value) -> String {
-    pick_first_field(item, TEXT_FIELDS)
-        .or_else(|| pick_first_field(item, CODE_FIELDS))
-        .and_then(|f| item.get(f).and_then(Value::as_str))
-        .unwrap_or("")
-        .to_string()
+/// the field that editing `item` writes, when its type can be edited.
+fn editable_field(typ: &str, item: &Value) -> Option<&'static str> {
+    let typ = SnippetType::of(typ).filter(|typ| typ.is_editable())?;
+    typ.text_field(item).or(typ.fields.first().copied())
 }
 
 fn snippet_at_path_mut<'a>(raw: &'a mut Value, path: &[usize]) -> Option<&'a mut Value> {
@@ -698,7 +665,7 @@ fn render_raw_item_with_highlight(
     let start = ctx.out.len();
     let mut cursor_offset = 0usize;
     let typ = extract_type(item).unwrap_or("<missing-type>");
-    let (editable, _) = editable_field(typ, item);
+    let editable = editable_field(typ, item).is_some();
 
     if is_highlight && ctx.highlight_start.is_none() {
         *ctx.highlight_start = Some(start);
@@ -1167,33 +1134,28 @@ mod tests {
         let cases = [
             (
                 json!({"__type": "textSnippet", "string": "hi"}),
-                true,
                 Some("string"),
             ),
-            (
-                json!({"__type": "textSnippet", "text": "hi"}),
-                true,
-                Some("text"),
-            ),
+            (json!({"__type": "textSnippet", "text": "hi"}), Some("text")),
             (
                 json!({"__type": "pharoSnippet", "code": "1+2"}),
-                true,
                 Some("code"),
             ),
             (
                 json!({"__type": "pythonSnippet", "source": "print(1)"}),
-                true,
                 Some("source"),
             ),
-            (json!({"__type": "pictureSnippet"}), false, None),
+            // the reader shows a code snippet's `string` too, so that is what to edit
+            (
+                json!({"__type": "pharoSnippet", "string": "1+2"}),
+                Some("string"),
+            ),
+            (json!({"__type": "pharoSnippet"}), Some("code")),
+            (json!({"__type": "pictureSnippet"}), None),
         ];
-        for (item, editable, field) in cases {
+        for (item, field) in cases {
             let typ = item["__type"].as_str().unwrap();
-            assert_eq!(
-                editable_field(typ, &item),
-                (editable, field.map(str::to_string)),
-                "{item}"
-            );
+            assert_eq!(editable_field(typ, &item), field, "{item}");
         }
     }
 

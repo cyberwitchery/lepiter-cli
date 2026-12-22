@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use lepiter_core::{KnowledgeBase, Node, ParseIssue, collect_node_types_in_file};
+use lepiter_core::{KnowledgeBaseIndex, Node, ParseIssue, collect_node_types_in_file};
 
 fn main() -> Result<()> {
     let mut matrix_md = false;
@@ -16,12 +16,12 @@ fn main() -> Result<()> {
         }
     }
 
-    let index = KnowledgeBase::open(&kb_path)?;
+    let index = KnowledgeBaseIndex::open(&kb_path)?;
     let pages = index.sorted_pages();
 
     let mut global_types: HashMap<String, usize> = HashMap::new();
     let mut unknown_types: HashMap<String, usize> = HashMap::new();
-    let mut issues: Vec<ParseIssue> = index.index_issues.clone();
+    let mut issues: Vec<ParseIssue> = index.index_issues().to_vec();
 
     for page in &pages {
         match collect_node_types_in_file(&page.path) {

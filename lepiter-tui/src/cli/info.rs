@@ -7,7 +7,7 @@ use lepiter_core::{BrokenLink, KnowledgeBaseIndex, PageId, ParseIssue};
 use serde::Serialize;
 
 use super::output::{BrokenLinkJson, PageRefJson, print, title_or_id, write_json};
-use super::{ArgSpec, open_kb, parse_args, read_kb_properties};
+use super::{ArgSpec, open_kb, parse_args, warn_index_issues};
 
 const SPEC: ArgSpec<'static> = ArgSpec {
     usage: "usage: lepiter-cli info [--detail] [--json] [kb-path]\n\n\
@@ -30,32 +30,16 @@ pub fn run_info(args: Vec<String>) -> Result<()> {
 pub fn print_kb_info(kb_path: PathBuf, detail: bool, json: bool) -> Result<()> {
     let index = open_kb(&kb_path)?;
 
-    let props = read_kb_properties(&kb_path)?;
+    warn_index_issues(&index);
 
-    let db_name = props
-        .as_ref()
-        .and_then(|v| v.get("databaseName"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("<unknown>");
-    let db_uuid = props
-        .as_ref()
-        .and_then(|v| v.get("uuid"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("<unknown>");
-    let schema = props
-        .as_ref()
-        .and_then(|v| v.get("schema"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("<unknown>");
-    let toc_page_id = props
-        .as_ref()
-        .and_then(|v| v.get("tableOfContents"))
-        .and_then(|v| v.as_str());
+    let props = index.properties();
+    let or_unknown = |field: &Option<String>| field.clone().unwrap_or("<unknown>".to_string());
+    let toc_page_id = props.table_of_contents.as_deref();
 
     let mut min_updated = None;
     let mut max_updated = None;
     let mut tag_counts: HashMap<String, usize> = HashMap::new();
-    for page in index.pages.values() {
+    for page in index.sorted_pages() {
         if let Some(ts) = page.updated_at {
             min_updated = Some(min_updated.map_or(ts, |x| if ts < x { ts } else { x }));
             max_updated = Some(max_updated.map_or(ts, |x| if ts > x { ts } else { x }));
@@ -73,12 +57,12 @@ pub fn print_kb_info(kb_path: PathBuf, detail: bool, json: bool) -> Result<()> {
 
     let info = KbInfo {
         path: kb_path.display().to_string(),
-        name: db_name.to_string(),
-        uuid: db_uuid.to_string(),
-        schema: schema.to_string(),
+        name: or_unknown(&props.name),
+        uuid: or_unknown(&props.uuid),
+        schema: or_unknown(&props.schema),
         table_of_contents: toc_page_id.unwrap_or("<none>").to_string(),
-        page_count: index.pages.len(),
-        index_issues: &index.index_issues,
+        page_count: index.page_count(),
+        index_issues: index.index_issues(),
         min_updated,
         max_updated,
         tag_counts: &tag_counts,
@@ -119,7 +103,7 @@ struct KbInfo<'a> {
 fn compute_detailed_info(index: &KnowledgeBaseIndex, toc_page_id: Option<&str>) -> DetailedInfo {
     use lepiter_core::collect_node_types_in_file;
 
-    let analysis = index.analyze_all();
+    let analysis = index.scan_all_pages();
     let orphan_ids = index.orphan_ids(&analysis.linked_pages, toc_page_id);
 
     // Log page-load errors.
@@ -132,8 +116,8 @@ fn compute_detailed_info(index: &KnowledgeBaseIndex, toc_page_id: Option<&str>) 
 
     // Snippet type counting from raw JSON (independent of link analysis).
     let mut snippet_totals: HashMap<String, usize> = HashMap::new();
-    for id in &index.sorted_ids {
-        let meta = match index.pages.get(id) {
+    for id in index.sorted_ids() {
+        let meta = match index.page(id) {
             Some(m) => m,
             None => continue,
         };

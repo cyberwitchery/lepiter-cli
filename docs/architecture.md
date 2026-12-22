@@ -23,7 +23,7 @@ the project separates parsing/modeling concerns from terminal rendering.
 
 ## data flow
 
-1. `KnowledgeBase::open(path)` scans metadata.
+1. `KnowledgeBaseIndex::open(path)` scans metadata.
 2. list mode shows sorted metadata.
 3. opening a page calls `KnowledgeBaseIndex::load_page(id)`.
 4. tui renders normalized nodes and caches the rendered result.

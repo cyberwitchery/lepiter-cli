@@ -7,7 +7,7 @@ use lepiter_core::{
 use serde::Serialize;
 
 use super::output::{BrokenLinkJson, PageRefJson, print, title_or_id, write_json};
-use super::{ArgSpec, open_kb, parse_args, read_kb_properties};
+use super::{ArgSpec, open_kb, parse_args, warn_index_issues};
 
 const SPEC: ArgSpec<'static> = ArgSpec {
     usage: "usage: lepiter-cli check [--json] [kb-path]\n\n\
@@ -49,26 +49,14 @@ pub fn run_check(args: Vec<String>) -> Result<()> {
     };
     let json = args.has("--json");
 
-    let kb_path = args.kb_path(0);
-    let index = open_kb(&kb_path)?;
+    let index = open_kb(&args.kb_path(0))?;
+    let toc_page_id = index.properties().table_of_contents.as_deref();
 
-    let toc_page_id = read_kb_properties(&kb_path)?.and_then(|v| {
-        v.get("tableOfContents")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-    });
-
-    let analysis = index.analyze_all();
-    let orphan_ids = index.orphan_ids(&analysis.linked_pages, toc_page_id.as_deref());
+    let analysis = index.scan_all_pages();
+    let orphan_ids = index.orphan_ids(&analysis.linked_pages, toc_page_id);
     let duplicate_titles = index.find_duplicate_titles();
 
-    for issue in &index.index_issues {
-        eprintln!(
-            "warning: index issue at {}: {}",
-            issue.path.display(),
-            issue.message
-        );
-    }
+    warn_index_issues(&index);
     for err in &analysis.load_errors {
         eprintln!(
             "warning: failed to load page {} ({}): {}",
@@ -76,15 +64,14 @@ pub fn run_check(args: Vec<String>) -> Result<()> {
         );
     }
 
-    let duplicate_ids = index.find_duplicate_ids();
     let report = CheckReport {
         index: &index,
         broken_links: &analysis.broken_links,
         orphan_ids: &orphan_ids,
         load_errors: &analysis.load_errors,
-        index_issues: &index.index_issues,
+        index_issues: index.index_issues(),
         duplicate_titles: &duplicate_titles,
-        duplicate_ids: &duplicate_ids,
+        duplicate_ids: index.duplicate_ids(),
         missing_attachments: &analysis.missing_attachments,
     };
 
@@ -349,7 +336,7 @@ mod tests {
     #[test]
     fn check_text_broken_links_listed() {
         let (_dir, index) = make_test_kb(&[("p1", "Page One", "see [link](page:gone)")]);
-        let analysis = index.analyze_all();
+        let analysis = index.scan_all_pages();
         let report = CheckReport {
             broken_links: &analysis.broken_links,
             ..empty_report(&index)
@@ -364,7 +351,7 @@ mod tests {
     #[test]
     fn check_text_orphan_pages_listed_by_title() {
         let (_dir, index) = make_test_kb(&[("p1", "Alpha", "hello"), ("p2", "Beta", "world")]);
-        let analysis = index.analyze_all();
+        let analysis = index.scan_all_pages();
         let orphan_ids = index.orphan_ids(&analysis.linked_pages, None);
         let report = CheckReport {
             orphan_ids: &orphan_ids,
@@ -421,7 +408,7 @@ mod tests {
     #[test]
     fn check_text_missing_attachments_listed() {
         let (_dir, index) = make_test_kb(&[("p1", "Alpha", "see [img](attachments/missing.png)")]);
-        let analysis = index.analyze_all();
+        let analysis = index.scan_all_pages();
         let report = CheckReport {
             missing_attachments: &analysis.missing_attachments,
             ..empty_report(&index)
@@ -492,7 +479,7 @@ mod tests {
     #[test]
     fn check_json_broken_links_populated() {
         let (_dir, index) = make_test_kb(&[("p1", "Page One", "see [link](page:gone)")]);
-        let analysis = index.analyze_all();
+        let analysis = index.scan_all_pages();
         let report = CheckReport {
             broken_links: &analysis.broken_links,
             ..empty_report(&index)
@@ -512,7 +499,7 @@ mod tests {
     #[test]
     fn check_json_orphan_pages_include_title() {
         let (_dir, index) = make_test_kb(&[("p1", "Alpha", "hello")]);
-        let analysis = index.analyze_all();
+        let analysis = index.scan_all_pages();
         let orphan_ids = index.orphan_ids(&analysis.linked_pages, None);
         let report = CheckReport {
             orphan_ids: &orphan_ids,
@@ -577,7 +564,7 @@ mod tests {
     #[test]
     fn check_json_missing_attachments_populated() {
         let (_dir, index) = make_test_kb(&[("p1", "Alpha", "see [img](attachments/missing.png)")]);
-        let analysis = index.analyze_all();
+        let analysis = index.scan_all_pages();
         let report = CheckReport {
             missing_attachments: &analysis.missing_attachments,
             ..empty_report(&index)
@@ -621,14 +608,14 @@ mod tests {
             ("p2", "Alpha", "duplicate title"),
             ("p3", "Beta", "see [img](attachments/missing.png)"),
         ]);
-        let analysis = index.analyze_all();
+        let analysis = index.scan_all_pages();
         let orphan_ids = index.orphan_ids(&analysis.linked_pages, None);
         let dupes = index.find_duplicate_titles();
         let report = CheckReport {
             broken_links: &analysis.broken_links,
             orphan_ids: &orphan_ids,
             load_errors: &analysis.load_errors,
-            index_issues: &index.index_issues,
+            index_issues: index.index_issues(),
             duplicate_titles: &dupes,
             missing_attachments: &analysis.missing_attachments,
             ..empty_report(&index)
@@ -649,7 +636,7 @@ mod tests {
             ("p1", "Alpha", "see [img](attachments/gone.png)"),
             ("p2", "Beta", "see [img](attachments/gone.png)"),
         ]);
-        let analysis = index.analyze_all();
+        let analysis = index.scan_all_pages();
         let report = CheckReport {
             missing_attachments: &analysis.missing_attachments,
             ..empty_report(&index)
@@ -669,7 +656,7 @@ mod tests {
             ("p1", "Alpha", "see [img](attachments/gone.png)"),
             ("p2", "Beta", "see [img](attachments/gone.png)"),
         ]);
-        let analysis = index.analyze_all();
+        let analysis = index.scan_all_pages();
         let report = CheckReport {
             missing_attachments: &analysis.missing_attachments,
             ..empty_report(&index)

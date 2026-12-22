@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use lepiter_core::{KnowledgeBase, Node, render_page_to_text};
+use lepiter_core::{KnowledgeBaseIndex, Node, render_page_to_text};
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -16,7 +16,7 @@ fn first_page_id(index: &lepiter_core::KnowledgeBaseIndex) -> Option<String> {
 
 #[test]
 fn golden_parse_page_has_content() -> Result<()> {
-    let index = KnowledgeBase::open(fixtures_dir())?;
+    let index = KnowledgeBaseIndex::open(fixtures_dir())?;
     let Some(id) = first_page_id(&index) else {
         panic!("expected at least one page in checked-in fixture corpus");
     };
@@ -38,11 +38,11 @@ fn golden_parse_page_has_content() -> Result<()> {
 
 #[test]
 fn corpus_parse_does_not_panic_and_preserves_unknown() -> Result<()> {
-    let index = KnowledgeBase::open(fixtures_dir())?;
+    let index = KnowledgeBaseIndex::open(fixtures_dir())?;
     let mut saw_unknown = false;
     let mut parsed_pages = 0usize;
 
-    for id in index.pages.keys() {
+    for id in index.sorted_ids() {
         let page = index.load_page(id)?;
         parsed_pages += 1;
         for node in page.content {
@@ -66,7 +66,7 @@ fn corpus_parse_does_not_panic_and_preserves_unknown() -> Result<()> {
 
 #[test]
 fn render_smoke_test() -> Result<()> {
-    let index = KnowledgeBase::open(fixtures_dir())?;
+    let index = KnowledgeBaseIndex::open(fixtures_dir())?;
     let Some(id) = first_page_id(&index) else {
         panic!("expected at least one page in checked-in fixture corpus");
     };

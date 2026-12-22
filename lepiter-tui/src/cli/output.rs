@@ -27,7 +27,7 @@ pub(super) fn write_json(out: &mut impl Write, value: &impl Serialize) -> io::Re
 
 /// The title of page `id`, or the id itself when the index has no such page.
 pub(super) fn title_or_id<'a>(index: &'a KnowledgeBaseIndex, id: &'a str) -> &'a str {
-    index.pages.get(id).map_or(id, |meta| meta.title.as_str())
+    index.page(id).map_or(id, |meta| meta.title.as_str())
 }
 
 /// Page metadata, as `list` and `tags --for` print it.

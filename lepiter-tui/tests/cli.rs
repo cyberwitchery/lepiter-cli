@@ -1295,7 +1295,7 @@ mod check_properties {
     }
 
     #[test]
-    fn corrupt_properties_warns_and_reports_no_false_orphan() {
+    fn corrupt_properties_is_an_index_issue_and_gives_no_false_orphan() {
         let dir = TestDir::new();
         write_linked_pair(&dir);
         std::fs::write(dir.join("lepiter.properties"), b"{ not valid json").unwrap();
@@ -1313,10 +1313,8 @@ mod check_properties {
             0,
             "linked pages must not be reported as orphans"
         );
-        assert!(
-            out.status.success(),
-            "a corrupt config alone must not make check exit nonzero"
-        );
+        assert_eq!(json["index_issues"].as_array().unwrap().len(), 1);
+        assert_eq!(out.status.code(), Some(1));
     }
 
     #[test]
@@ -1352,6 +1350,7 @@ mod check_properties {
             "an unreadable properties file must surface an error"
         );
         let err = stderr(&out);
+        assert!(stdout(&out).contains("index_issues: 1"));
         assert!(
             err.contains("failed to read") && err.contains("lepiter.properties"),
             "error should name the unreadable file, got: {err}"

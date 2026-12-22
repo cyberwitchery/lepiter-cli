@@ -9,10 +9,10 @@
 //!
 //! # example
 //! ```no_run
-//! use lepiter_core::KnowledgeBase;
+//! use lepiter_core::KnowledgeBaseIndex;
 //!
 //! # fn main() -> anyhow::Result<()> {
-//! let index = KnowledgeBase::open("./lepiter")?;
+//! let index = KnowledgeBaseIndex::open("./lepiter")?;
 //! for page in index.sorted_pages() {
 //!     println!("{} - {}", page.id, page.title);
 //! }
@@ -39,6 +39,7 @@ mod index;
 mod inline_link;
 mod model;
 mod parse;
+mod properties;
 mod render;
 #[cfg(test)]
 mod test_dir;
@@ -47,9 +48,11 @@ mod util;
 
 pub mod plugin;
 
+#[allow(deprecated)]
+pub use index::KnowledgeBase;
 pub use index::{
-    BrokenLink, DuplicateId, DuplicateTitle, KnowledgeBase, KnowledgeBaseIndex, LinkAnalysisResult,
-    LinkEdge, LinkGraph, MissingAttachment, PageLoadError,
+    BrokenLink, DuplicateId, DuplicateTitle, KnowledgeBaseIndex, LinkAnalysisResult, LinkEdge,
+    LinkGraph, MissingAttachment, PageLoadError,
 };
 pub use inline_link::{
     InlineLink, InlineLinks, LinkKind, code_block_at, code_span_at, past_backtick_run,
@@ -63,6 +66,7 @@ pub use parse::{
     collect_node_types_in_file, extract_type, is_code_snippet, language_to_snippet_type,
     parse_heading, parse_node_from_raw,
 };
+pub use properties::KbProperties;
 pub use render::{
     BlockEscaping, closes_fence, escape_block_start, is_standalone_link, normalize_line_ends,
     normalize_text, open_fence, page_content_contains, parse_standalone_link, render_nodes_to_text,

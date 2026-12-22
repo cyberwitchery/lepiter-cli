@@ -63,7 +63,7 @@ use crate::util::{LruCache, cache_limit_from_env, lower_byte_to_raw_byte, matchi
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEventKind};
 use lepiter_core::{
-    KnowledgeBase, KnowledgeBaseIndex, LinkTargetKind, Page, PageId, PageMeta, SearchMatchKind,
+    KnowledgeBaseIndex, LinkTargetKind, Page, PageId, PageMeta, SearchMatchKind,
     render_page_to_text,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -190,7 +190,7 @@ impl App {
     fn rebuild_visible_ids(&mut self) {
         let query = self.search.trim();
         if query.is_empty() {
-            self.visible_ids = self.index.sorted_ids.clone();
+            self.visible_ids = self.index.sorted_ids().to_vec();
             self.search_hit_kind.clear();
             self.reset_text_index_queue();
         } else {
@@ -209,11 +209,7 @@ impl App {
 
             let mut ids: Vec<_> = hit_kind.keys().cloned().collect();
             ids.sort_by_cached_key(|id| {
-                let title = self
-                    .index
-                    .pages
-                    .get(id)
-                    .map_or("", |m| m.title_lower.as_str());
+                let title = self.index.page(id).map_or("", |m| m.title_lower.as_str());
                 (Reverse(hit_kind[id].score()), title.to_owned(), id.clone())
             });
             self.visible_ids = ids;
@@ -281,7 +277,7 @@ impl App {
             self.status = "no page loaded".to_string();
             return;
         };
-        let Some(meta) = self.index.pages.get(&page_id) else {
+        let Some(meta) = self.index.page(&page_id) else {
             self.status = "page not found".to_string();
             return;
         };
@@ -328,17 +324,12 @@ impl App {
             return;
         }
 
-        let id_lower = page_uuid.to_lowercase();
-        let title_lower = title.to_lowercase();
-        let meta = PageMeta {
-            id: page_uuid.clone(),
-            id_lower,
-            title: title.to_string(),
-            title_lower,
-            path: file_path,
-            updated_at: lepiter_core::Timestamp::parse_rfc3339(&now),
-            tags: Vec::new(),
-            tags_lower: Vec::new(),
+        let meta = match PageMeta::from_file(&file_path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                self.status = format!("failed to read the new page: {err:#}");
+                return;
+            }
         };
         self.index.register_page(meta);
         // Existing pages may link to this title; rebuild to pick them up.
@@ -377,7 +368,7 @@ impl App {
     }
 
     fn reset_text_index_queue(&mut self) {
-        self.text_index_queue = self.index.sorted_ids.iter().cloned().collect();
+        self.text_index_queue = self.index.sorted_ids().iter().cloned().collect();
     }
 
     fn back_to_list(&mut self) {
@@ -461,7 +452,7 @@ impl App {
             self.status = "no page open".to_string();
             return;
         };
-        let Some(meta) = self.index.pages.get(page_id) else {
+        let Some(meta) = self.index.page(page_id) else {
             self.status = "page not found in index".to_string();
             return;
         };
@@ -697,7 +688,7 @@ fn main() -> Result<()> {
 }
 
 fn run_tui(kb_path: PathBuf) -> Result<()> {
-    let index = KnowledgeBase::open(kb_path)?;
+    let index = KnowledgeBaseIndex::open(kb_path)?;
 
     let mut terminal = ratatui::init();
     let app = App::new(index);
@@ -831,7 +822,9 @@ fn render_list_view(frame: &mut Frame, app: &App) {
         .visible_ids
         .iter()
         .map(|id| {
-            let meta = &app.index.pages[id];
+            let Some(meta) = app.index.page(id) else {
+                return ListItem::new(id.clone());
+            };
             let mut text = format!("{}  [{}]", meta.title, meta.id);
             if let Some(kind) = app.search_hit_kind.get(id)
                 && *kind == SearchMatchKind::Content
@@ -876,7 +869,7 @@ fn render_list_view(frame: &mut Frame, app: &App) {
         "matches: {} | index: {}/{} | cache p/r: {}/{} | j/k move | enter open | / search | n new | ? help | q quit",
         app.visible_ids.len(),
         app.text_index.len(),
-        app.index.pages.len(),
+        app.index.page_count(),
         app.parsed_cache.len(),
         app.rendered_cache.len()
     );
@@ -1012,7 +1005,7 @@ fn render_backlinks_view(frame: &mut Frame, app: &App) {
     let source_title = app
         .opened
         .as_ref()
-        .and_then(|id| app.index.pages.get(id))
+        .and_then(|id| app.index.page(id))
         .map(|m| m.title.as_str())
         .unwrap_or("?");
     let header = Paragraph::new(format!("Backlinks to: {source_title}")).block(
@@ -1027,7 +1020,9 @@ fn render_backlinks_view(frame: &mut Frame, app: &App) {
         .backlink_ids
         .iter()
         .map(|id| {
-            let meta = &app.index.pages[id];
+            let Some(meta) = app.index.page(id) else {
+                return ListItem::new(id.clone());
+            };
             let text = format!("{}  [{}]", meta.title, meta.id);
             ListItem::new(sanitize_for_terminal(&text))
         })

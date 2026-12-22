@@ -37,7 +37,7 @@ pub fn run_tags(args: Vec<String>) -> Result<()> {
 
 fn collect_tag_counts(index: &KnowledgeBaseIndex) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for meta in index.pages.values() {
+    for meta in index.sorted_pages() {
         for tag in &meta.tags {
             *counts.entry(tag.clone()).or_insert(0) += 1;
         }

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use lepiter_core::{KnowledgeBase, Node};
+use lepiter_core::{KnowledgeBaseIndex, Node};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -98,8 +98,8 @@ fn assert_roundtrips(kb: &Path) {
     run(&[Path::new("export"), &markdown, kb]);
     run(&[Path::new("import"), &markdown, &reimported]);
 
-    let before = KnowledgeBase::open(kb).expect("open source kb");
-    let after = KnowledgeBase::open(&reimported).expect("open reimported kb");
+    let before = KnowledgeBaseIndex::open(kb).expect("open source kb");
+    let after = KnowledgeBaseIndex::open(&reimported).expect("open reimported kb");
 
     let ids: Vec<String> = before.sorted_pages().iter().map(|m| m.id.clone()).collect();
     assert!(

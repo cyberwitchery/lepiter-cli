@@ -70,7 +70,27 @@ pub fn parse_node_from_raw(item: &Value) -> Node {
     parse_node(item)
 }
 
-pub(crate) fn parse_page_meta(path: &Path) -> Result<PageMeta> {
+impl PageMeta {
+    /// Reads a page file's metadata, without its content. A page without an
+    /// id takes its file's name, one without a title its id.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let mut meta = parse_page_meta(path)?;
+        if meta.id.is_empty()
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            meta.id = stem.to_string();
+            meta.id_lower = meta.id.to_lowercase();
+        }
+        if meta.title.is_empty() {
+            meta.title = meta.id.clone();
+            meta.title_lower = meta.title.to_lowercase();
+        }
+        Ok(meta)
+    }
+}
+
+fn parse_page_meta(path: &Path) -> Result<PageMeta> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let reader = BufReader::new(file);
     let raw: RawMeta =

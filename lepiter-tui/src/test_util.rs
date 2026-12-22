@@ -5,7 +5,7 @@ mod common;
 
 use std::io;
 
-use lepiter_core::{KnowledgeBase, KnowledgeBaseIndex};
+use lepiter_core::KnowledgeBaseIndex;
 use serde_json::{Value, json};
 
 pub(crate) use common::TestDir;
@@ -32,7 +32,7 @@ pub(crate) fn make_test_kb(pages: &[(&str, &str, &str)]) -> (TestDir, KnowledgeB
         let items = json!([{"__type": "textSnippet", "string": body}]);
         write_page(&dir, id, title, &[], items);
     }
-    let index = KnowledgeBase::open(&dir).unwrap();
+    let index = KnowledgeBaseIndex::open(&dir).unwrap();
     (dir, index)
 }
 

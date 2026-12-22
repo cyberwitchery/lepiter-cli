@@ -3,7 +3,7 @@
 ## entry point
 
 ```rust
-let index = lepiter_core::KnowledgeBase::open("./lepiter")?;
+let index = lepiter_core::KnowledgeBaseIndex::open("./lepiter")?;
 ```
 
 returns a `KnowledgeBaseIndex` with:

@@ -4,7 +4,24 @@ all notable changes to this project are documented in this file.
 
 ## unreleased
 
+### added
+- `lepiter-core`: `KnowledgeBaseIndex::open`, `KnowledgeBaseIndex::properties`
+  (what `lepiter.properties` says, as `KbProperties`) and `PageMeta::from_file`
+
+### deprecated
+- `lepiter-core`: `KnowledgeBase` (use `KnowledgeBaseIndex::open`),
+  `analyze_all` and `analyze_links` (use `scan_all_pages`), and
+  `find_duplicate_ids` (use `duplicate_ids`)
+
 ### changed
+- **breaking**, `lepiter-core`: `KnowledgeBaseIndex`'s `pages`, `sorted_ids`,
+  `index_issues` and `duplicate_ids` fields are private; read them with
+  `page`, `page_count`, `sorted_pages`, `sorted_ids`, `index_issues` and
+  `duplicate_ids`
+- a corrupt or unreadable `lepiter.properties` is an index issue, so `check`
+  lists it and exits with 1. a corrupt one was only a warning, and an
+  unreadable one stopped `check` and `info`
+- `info` reports index issues on stderr, as `check` does
 - `import` says how many of the pages it wrote replaced an existing file
 
 ### fixed

@@ -25,11 +25,10 @@ pub use tags::run_tags;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use lepiter_core::{KnowledgeBase, KnowledgeBaseIndex, TitleResolution};
+use lepiter_core::{KnowledgeBaseIndex, TitleResolution};
 
 /// Knowledge base location used when a subcommand is given no path positional.
 const DEFAULT_KB_PATH: &str = "./lepiter";
@@ -121,32 +120,18 @@ fn parse_args(args: Vec<String>, spec: &ArgSpec<'_>) -> Result<Option<ParsedArgs
 
 /// Opens the knowledge base at `path`, adding the shared failure context.
 fn open_kb(path: &Path) -> Result<KnowledgeBaseIndex> {
-    KnowledgeBase::open(path)
+    KnowledgeBaseIndex::open(path)
         .with_context(|| format!("failed to open knowledge base at {}", path.display()))
 }
 
-/// Parses the `lepiter.properties` of the knowledge base at `kb_path`, or
-/// `Ok(None)` when it is absent. Malformed JSON is reported on stderr and
-/// treated as absent; an I/O failure on a present file is propagated rather
-/// than swallowed.
-fn read_kb_properties(kb_path: &Path) -> Result<Option<serde_json::Value>> {
-    let props_path = kb_path.join("lepiter.properties");
-    let bytes = match fs::read(&props_path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(err).with_context(|| format!("failed to read {}", props_path.display()));
-        }
-    };
-    match serde_json::from_slice(&bytes) {
-        Ok(value) => Ok(Some(value)),
-        Err(err) => {
-            eprintln!(
-                "warning: ignoring malformed {}: {err}",
-                props_path.display()
-            );
-            Ok(None)
-        }
+/// Reports what went wrong while opening the knowledge base on stderr.
+fn warn_index_issues(index: &KnowledgeBaseIndex) {
+    for issue in index.index_issues() {
+        eprintln!(
+            "warning: index issue at {}: {}",
+            issue.path.display(),
+            issue.message
+        );
     }
 }
 
@@ -159,7 +144,7 @@ fn resolve_page_id_by_title(index: &KnowledgeBaseIndex, title: &str) -> Result<S
                 .iter()
                 .take(10)
                 .map(|id| {
-                    if let Some(meta) = index.pages.get(id) {
+                    if let Some(meta) = index.page(id) {
                         format!("{} ({})", meta.title, meta.id)
                     } else {
                         id.clone()
@@ -175,7 +160,6 @@ fn resolve_page_id_by_title(index: &KnowledgeBaseIndex, title: &str) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::TestDir;
 
     const SPEC: ArgSpec<'static> = ArgSpec {
         usage: "usage: lepiter-cli demo [--json] [--for <tag>] [kb-path]",
@@ -242,40 +226,5 @@ mod tests {
     #[test]
     fn help_wins_over_a_later_unknown_flag() {
         assert!(parse(&["--help", "--nope"]).unwrap().is_none());
-    }
-
-    // --- read_kb_properties ---
-
-    #[test]
-    fn read_kb_properties_absent_is_none() {
-        let dir = TestDir::new();
-        assert!(read_kb_properties(&dir).unwrap().is_none());
-    }
-
-    #[test]
-    fn read_kb_properties_parses_valid_json() {
-        let dir = TestDir::new();
-        fs::write(
-            dir.join("lepiter.properties"),
-            br#"{"tableOfContents":"toc-id"}"#,
-        )
-        .unwrap();
-        let props = read_kb_properties(&dir).unwrap().unwrap();
-        assert_eq!(props["tableOfContents"], "toc-id");
-    }
-
-    #[test]
-    fn read_kb_properties_malformed_json_is_none() {
-        let dir = TestDir::new();
-        fs::write(dir.join("lepiter.properties"), b"{not valid json").unwrap();
-        assert!(read_kb_properties(&dir).unwrap().is_none());
-    }
-
-    #[test]
-    fn read_kb_properties_io_error_is_propagated() {
-        let dir = TestDir::new();
-        // A directory in place of the file makes the read fail with a non-NotFound error.
-        fs::create_dir(dir.join("lepiter.properties")).unwrap();
-        assert!(read_kb_properties(&dir).is_err());
     }
 }

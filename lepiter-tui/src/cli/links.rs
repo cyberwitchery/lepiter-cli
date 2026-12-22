@@ -152,7 +152,7 @@ fn write_links_text(
     let total_pages = if ego_id.is_some() {
         connected.len()
     } else {
-        index.pages.len()
+        index.page_count()
     };
 
     writeln!(
@@ -180,7 +180,7 @@ fn write_links_text(
     // Isolated pages (not in any edge) — only in full-graph mode.
     if ego_id.is_none() {
         let isolated: Vec<&str> = index
-            .sorted_ids
+            .sorted_ids()
             .iter()
             .filter(|id| !connected.contains(id.as_str()))
             .map(String::as_str)

@@ -190,7 +190,7 @@ fn export_link_rewriter(
 mod tests {
     use super::*;
     use crate::test_util::{TestDir, write_page};
-    use lepiter_core::{KnowledgeBase, rewrite_inline_links};
+    use lepiter_core::{KnowledgeBaseIndex, rewrite_inline_links};
 
     #[test]
     fn slugify_cases() {
@@ -317,7 +317,7 @@ mod tests {
         for (id, title) in pages {
             write_page(&dir, id, title, &[], serde_json::json!([]));
         }
-        let index = KnowledgeBase::open(&dir).unwrap();
+        let index = KnowledgeBaseIndex::open(&dir).unwrap();
         (dir, index)
     }
 

@@ -445,7 +445,7 @@ mod tests {
 
     /// Build a minimal App with no pages for testing key routing logic.
     fn make_app() -> App {
-        let mut index = lepiter_core::KnowledgeBase::open(fixtures_dir()).unwrap();
+        let mut index = lepiter_core::KnowledgeBaseIndex::open(fixtures_dir()).unwrap();
         index.build_backlinks();
         App {
             index,
@@ -543,7 +543,7 @@ mod tests {
         });
         std::fs::write(dir.path().join("two-links.lepiter"), page.to_string()).unwrap();
         let mut app = make_app();
-        app.index = lepiter_core::KnowledgeBase::open(dir.path()).unwrap();
+        app.index = lepiter_core::KnowledgeBaseIndex::open(dir.path()).unwrap();
         app.open_page("two-links", false);
         assert_eq!(app.mode, Mode::Page);
         assert_eq!(app.current_rendered_page().unwrap().links.len(), 2);
@@ -721,7 +721,7 @@ mod tests {
             std::fs::write(dir.path().join(format!("{id}.lepiter")), page.to_string()).unwrap();
         }
         let mut app = make_app();
-        app.index = lepiter_core::KnowledgeBase::open(dir.path()).unwrap();
+        app.index = lepiter_core::KnowledgeBaseIndex::open(dir.path()).unwrap();
         app.search = "same".to_string();
         app.rebuild_visible_ids();
         assert_eq!(

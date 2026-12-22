@@ -106,7 +106,7 @@ fn write_search_json(
     let hits: Vec<SearchHitJson> = hits
         .iter()
         .filter_map(|hit| {
-            index.pages.get(&hit.id).map(|meta| SearchHitJson {
+            index.page(&hit.id).map(|meta| SearchHitJson {
                 id: &hit.id,
                 kind: kind_name(hit.kind),
                 snippet: snippets.get(&hit.id).map_or("", String::as_str),
@@ -201,7 +201,7 @@ fn write_search_plain(
 mod tests {
     use super::*;
     use crate::test_util::{TestDir, output_string, write_page};
-    use lepiter_core::KnowledgeBase;
+    use lepiter_core::KnowledgeBaseIndex;
 
     fn make_test_kb(pages: &[(&str, &str, &[&str], &str)]) -> (TestDir, KnowledgeBaseIndex) {
         let dir = TestDir::new();
@@ -209,7 +209,7 @@ mod tests {
             let items = serde_json::json!([{"__type": "textSnippet", "string": body}]);
             write_page(&dir, id, title, tags, items);
         }
-        let index = KnowledgeBase::open(&dir).unwrap();
+        let index = KnowledgeBaseIndex::open(&dir).unwrap();
         (dir, index)
     }
 

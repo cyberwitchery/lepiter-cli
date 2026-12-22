@@ -15,7 +15,8 @@ use crate::model::{
     AttachmentResolver, LinkTargetKind, Node, Page, PageId, PageMeta, ParseIssue, SearchHit,
     SearchMatchKind, TitleResolution,
 };
-use crate::parse::{parse_item_recursive, parse_page_meta};
+use crate::parse::parse_item_recursive;
+use crate::properties::KbProperties;
 use crate::render::page_content_contains;
 use crate::util::{
     PageAnnotation, extract_attachment_relative, extract_links, extract_page_annotations,
@@ -27,36 +28,48 @@ use crate::util::{
 pub struct KnowledgeBaseIndex {
     root: PathBuf,
     /// Metadata map keyed by canonical page id.
-    pub pages: HashMap<PageId, PageMeta>,
+    pages: HashMap<PageId, PageMeta>,
     /// Page ids in case-insensitive title sort order, ties by id, computed at
     /// open time, maintained by [`Self::register_page`].
-    pub sorted_ids: Vec<PageId>,
+    sorted_ids: Vec<PageId>,
     /// Exact-title lookup index: lowercased title -> page ids sharing that title.
     /// Kept in sync with `pages` by [`Self::register_page`].
     title_index: HashMap<String, Vec<PageId>>,
     /// Non-fatal issues encountered while scanning metadata.
-    pub index_issues: Vec<ParseIssue>,
+    index_issues: Vec<ParseIssue>,
     /// Reverse link index: target page id -> sorted list of source page ids that link to it.
     backlinks: HashMap<PageId, Vec<PageId>>,
     /// Forward link index: source page id -> set of target page ids it links to.
     /// Kept in sync with `backlinks`.
     forward_links: HashMap<PageId, HashSet<PageId>>,
-    /// Ids claimed by more than one `.lepiter` file, captured during [`KnowledgeBase::open`]
+    /// Ids claimed by more than one `.lepiter` file, captured during [`Self::open`]
     /// before the collision is lost to `pages`.
-    pub duplicate_ids: Vec<DuplicateId>,
-    /// this knowledge base's uid, from `lepiter.properties`.
+    duplicate_ids: Vec<DuplicateId>,
+    /// what `lepiter.properties` says.
+    properties: KbProperties,
+    /// this knowledge base's uid, from `properties`.
     database_id: Option<u128>,
 }
 
-/// Entry point for opening a Lepiter knowledge base directory.
+/// Former entry point for opening a knowledge base.
+#[deprecated(since = "0.13.0", note = "use `KnowledgeBaseIndex::open`")]
 pub struct KnowledgeBase;
 
+#[allow(deprecated)]
 impl KnowledgeBase {
+    /// See [`KnowledgeBaseIndex::open`].
+    pub fn open(path: impl AsRef<Path>) -> Result<KnowledgeBaseIndex> {
+        KnowledgeBaseIndex::open(path)
+    }
+}
+
+impl KnowledgeBaseIndex {
     /// Scans a knowledge base directory and builds a page metadata index.
     ///
     /// This operation only reads metadata and does not parse full page content.
-    /// Full parsing is done lazily via [`KnowledgeBaseIndex::load_page`].
-    pub fn open(path: impl AsRef<Path>) -> Result<KnowledgeBaseIndex> {
+    /// Full parsing is done lazily via [`Self::load_page`]. A page or a
+    /// `lepiter.properties` that cannot be read is in [`Self::index_issues`].
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let root = path.as_ref().to_path_buf();
         let mut pages = HashMap::new();
         let mut issues = Vec::new();
@@ -76,18 +89,8 @@ impl KnowledgeBase {
                 continue;
             }
 
-            match parse_page_meta(file_path) {
-                Ok(mut meta) => {
-                    if meta.id.is_empty()
-                        && let Some(stem) = file_path.file_stem().and_then(|s| s.to_str())
-                    {
-                        meta.id = stem.to_string();
-                        meta.id_lower = meta.id.to_lowercase();
-                    }
-                    if meta.title.is_empty() {
-                        meta.title = meta.id.clone();
-                        meta.title_lower = meta.title.to_lowercase();
-                    }
+            match PageMeta::from_file(file_path) {
+                Ok(meta) => {
                     id_paths
                         .entry(meta.id.clone())
                         .or_default()
@@ -104,12 +107,11 @@ impl KnowledgeBase {
         let sorted_ids = compute_sorted_ids(&pages);
         let title_index = compute_title_index(&pages, &sorted_ids);
         let duplicate_ids = collect_duplicate_ids(id_paths);
-        let database_id = std::fs::read(root.join("lepiter.properties"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|props| uid_from_uuid(props.get("uuid")?.as_str()?));
+        let (properties, issue) = KbProperties::read(&root);
+        issues.extend(issue);
+        let database_id = properties.uuid.as_deref().and_then(uid_from_uuid);
 
-        Ok(KnowledgeBaseIndex {
+        Ok(Self {
             root,
             pages,
             sorted_ids,
@@ -118,12 +120,41 @@ impl KnowledgeBase {
             backlinks: HashMap::new(),
             forward_links: HashMap::new(),
             duplicate_ids,
+            properties,
             database_id,
         })
     }
-}
 
-impl KnowledgeBaseIndex {
+    /// Metadata of page `id`, or `None` when the index has no such page.
+    pub fn page(&self, id: &str) -> Option<&PageMeta> {
+        self.pages.get(id)
+    }
+
+    /// Number of pages in the index.
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Page ids in case-insensitive title order, ties by id.
+    pub fn sorted_ids(&self) -> &[PageId] {
+        &self.sorted_ids
+    }
+
+    /// Non-fatal issues met while opening the knowledge base.
+    pub fn index_issues(&self) -> &[ParseIssue] {
+        &self.index_issues
+    }
+
+    /// Ids claimed by more than one page file, sorted by id.
+    pub fn duplicate_ids(&self) -> &[DuplicateId] {
+        &self.duplicate_ids
+    }
+
+    /// What the knowledge base's `lepiter.properties` says about it.
+    pub fn properties(&self) -> &KbProperties {
+        &self.properties
+    }
+
     /// Registers a page in the index, inserting it at the correct
     /// sorted position via binary search.  If the page already exists, its old sort position
     /// is removed first so re-registration never creates duplicates
@@ -424,6 +455,21 @@ impl KnowledgeBaseIndex {
         Some((id.clone(), kind))
     }
 
+    /// every link in `nodes`: the inline ones, then the page annotations.
+    fn page_links(&self, nodes: &[Node]) -> Vec<PageLink> {
+        let inline = self.inline_links(nodes).into_iter();
+        let annotated = self.annotation_links(nodes).into_iter();
+        inline
+            .map(|(target, kind)| (target, kind, true))
+            .chain(annotated.map(|(target, kind)| (target, kind, false)))
+            .map(|(target, kind, inline)| PageLink {
+                target,
+                kind,
+                inline,
+            })
+            .collect()
+    }
+
     /// the inline links in `nodes`, each target with what it links to.
     fn inline_links(&self, nodes: &[Node]) -> Vec<(String, LinkTargetKind)> {
         extract_links(nodes)
@@ -450,38 +496,18 @@ impl KnowledgeBaseIndex {
     /// Builds the reverse link index by loading every page, extracting link
     /// targets, classifying them, and recording which pages link to which.
     ///
-    /// Call this once after [`KnowledgeBase::open`] when backlink data is needed.
+    /// Call this once after [`Self::open`] when backlink data is needed.
     pub fn build_backlinks(&mut self) {
-        let mut back: HashMap<PageId, HashSet<PageId>> = HashMap::new();
-        let mut forward: HashMap<PageId, HashSet<PageId>> = HashMap::new();
-        for source_id in &self.sorted_ids {
-            let Ok(page) = self.load_page(source_id) else {
-                continue;
-            };
-            let mut source_targets = HashSet::new();
-            let inline = self.inline_links(&page.content).into_iter();
-            let annotated = self.annotation_links(&page.content).into_iter();
-            for (_, kind) in inline.chain(annotated) {
-                if let LinkTargetKind::InternalPage(target_id) = kind
-                    && target_id != *source_id
-                    && source_targets.insert(target_id.clone())
-                {
-                    back.entry(target_id).or_default().insert(source_id.clone());
-                }
-            }
-            if !source_targets.is_empty() {
-                forward.insert(source_id.clone(), source_targets);
-            }
+        self.forward_links.clear();
+        self.backlinks.clear();
+        // edges come in title order of their source, which is the order kept here
+        for LinkEdge { source, target } in self.scan_all_pages().edges {
+            self.backlinks
+                .entry(target.clone())
+                .or_default()
+                .push(source.clone());
+            self.forward_links.entry(source).or_default().insert(target);
         }
-        self.forward_links = forward;
-        self.backlinks = back
-            .into_iter()
-            .map(|(target, sources)| {
-                let mut sorted: Vec<PageId> = sources.into_iter().collect();
-                sorted.sort_by(|a, b| self.cmp_by_title(a, b));
-                (target, sorted)
-            })
-            .collect();
     }
 
     /// Incrementally updates the backlinks index for a single page.
@@ -510,27 +536,32 @@ impl KnowledgeBaseIndex {
                 return;
             }
         };
-        let mut new_targets = HashSet::new();
-        let links = self
-            .inline_links(&page.content)
-            .into_iter()
-            .chain(self.annotation_links(&page.content))
-            .collect::<Vec<_>>();
-        for (_, kind) in links {
-            if let LinkTargetKind::InternalPage(target_id) = kind
-                && target_id != page_id
-                && new_targets.insert(target_id.clone())
-            {
-                insert_sorted_by_title(
-                    self.backlinks.entry(target_id).or_default(),
-                    &self.pages,
-                    page_id.to_string(),
-                );
-            }
+        for LinkEdge { source, target } in self.link_edges(page_id, &self.page_links(&page.content))
+        {
+            insert_sorted_by_title(
+                self.backlinks.entry(target.clone()).or_default(),
+                &self.pages,
+                source.clone(),
+            );
+            self.forward_links.entry(source).or_default().insert(target);
         }
-        if !new_targets.is_empty() {
-            self.forward_links.insert(page_id.to_string(), new_targets);
-        }
+    }
+
+    /// the edges `links` give the page `source`: one per page it links to, itself excluded.
+    fn link_edges(&self, source: &str, links: &[PageLink]) -> Vec<LinkEdge> {
+        let mut seen = HashSet::new();
+        links
+            .iter()
+            .filter_map(|link| match &link.kind {
+                LinkTargetKind::InternalPage(id) if id != source && seen.insert(id) => {
+                    Some(LinkEdge {
+                        source: source.to_string(),
+                        target: id.clone(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Returns the page ids that link to the given page, sorted by title.
@@ -564,89 +595,61 @@ impl KnowledgeBaseIndex {
     /// pages, link graph edges, missing attachments, and load errors.
     pub fn scan_all_pages(&self) -> LinkAnalysisResult {
         let resolver = self.attachment_resolver();
-        let mut broken_links = Vec::new();
-        let mut linked_pages: HashSet<PageId> = HashSet::new();
-        let mut load_errors = Vec::new();
-        let mut missing_attachments = Vec::new();
-        let mut seen_attachments: HashSet<PathBuf> = HashSet::new();
-        let mut edges = Vec::new();
-        let mut seen_edges = HashSet::new();
-
-        for id in &self.sorted_ids {
-            let meta = match self.pages.get(id) {
-                Some(m) => m,
-                None => continue,
-            };
-            let page = match self.load_page(id) {
-                Ok(p) => p,
-                Err(e) => {
-                    load_errors.push(PageLoadError {
-                        page_id: id.clone(),
+        let mut result = LinkAnalysisResult::default();
+        for meta in self.sorted_pages() {
+            let page = match self.load_page(&meta.id) {
+                Ok(page) => page,
+                Err(err) => {
+                    result.load_errors.push(PageLoadError {
+                        page_id: meta.id.clone(),
                         title: meta.title.clone(),
-                        error: format!("{e:#}"),
+                        error: format!("{err:#}"),
                     });
                     continue;
                 }
             };
-            seen_edges.clear();
-            seen_attachments.clear();
-            let inline = self
-                .inline_links(&page.content)
-                .into_iter()
-                .map(|(target, kind)| (target, kind, true));
-            let annotated = self.annotation_links(&page.content).into_iter();
-            for (target, kind, is_inline) in inline.chain(annotated.map(|(t, k)| (t, k, false))) {
-                match kind {
-                    LinkTargetKind::InternalPage(target_id) if target_id != *id => {
-                        linked_pages.insert(target_id.clone());
-                        if seen_edges.insert(target_id.clone()) {
-                            edges.push(LinkEdge {
-                                source: id.clone(),
-                                target: target_id,
-                            });
-                        }
-                    }
-                    LinkTargetKind::Unknown(_) => {
-                        broken_links.push(BrokenLink {
-                            source_title: meta.title.clone(),
-                            source_id: id.clone(),
-                            target: target.clone(),
-                        });
-                    }
-                    _ => {}
-                }
+            let links = self.page_links(&page.content);
+            let edges = self.link_edges(&meta.id, &links);
+            result
+                .linked_pages
+                .extend(edges.iter().map(|edge| edge.target.clone()));
+            result.edges.extend(edges);
 
-                if is_inline
-                    && extract_attachment_relative(&target).is_some()
-                    && let Ok(resolved) = resolver.resolve(&target)
+            let mut seen_attachments = HashSet::new();
+            for link in links {
+                if let LinkTargetKind::Unknown(_) = link.kind {
+                    result.broken_links.push(BrokenLink {
+                        source_title: meta.title.clone(),
+                        source_id: meta.id.clone(),
+                        target: link.target.clone(),
+                    });
+                }
+                if link.inline
+                    && extract_attachment_relative(&link.target).is_some()
+                    && let Ok(resolved) = resolver.resolve(&link.target)
                     && !resolved.exists
                     && seen_attachments.insert(resolved.path.clone())
                 {
-                    missing_attachments.push(MissingAttachment {
+                    result.missing_attachments.push(MissingAttachment {
                         source_title: meta.title.clone(),
-                        source_id: id.clone(),
-                        target,
+                        source_id: meta.id.clone(),
+                        target: link.target,
                         resolved_path: resolved.path,
                     });
                 }
             }
         }
-
-        LinkAnalysisResult {
-            broken_links,
-            linked_pages,
-            load_errors,
-            missing_attachments,
-            edges,
-        }
+        result
     }
 
     /// alias for [`Self::scan_all_pages`].
+    #[deprecated(since = "0.13.0", note = "use `scan_all_pages`")]
     pub fn analyze_all(&self) -> LinkAnalysisResult {
         self.scan_all_pages()
     }
 
     /// alias for [`Self::scan_all_pages`].
+    #[deprecated(since = "0.13.0", note = "use `scan_all_pages`")]
     pub fn analyze_links(&self) -> LinkAnalysisResult {
         self.scan_all_pages()
     }
@@ -689,6 +692,7 @@ impl KnowledgeBaseIndex {
     }
 
     /// Returns page ids claimed by more than one file, captured at open time.
+    #[deprecated(since = "0.13.0", note = "use `duplicate_ids`")]
     pub fn find_duplicate_ids(&self) -> Vec<DuplicateId> {
         self.duplicate_ids.clone()
     }
@@ -722,8 +726,16 @@ pub struct PageLoadError {
     pub error: String,
 }
 
+/// a link on a page: its target as written, and what it links to.
+struct PageLink {
+    target: String,
+    kind: LinkTargetKind,
+    /// a wikilink or markdown link rather than a `{{gtPage:…}}` annotation.
+    inline: bool,
+}
+
 /// Result of [`KnowledgeBaseIndex::scan_all_pages`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LinkAnalysisResult {
     /// Links whose targets could not be resolved.
     pub broken_links: Vec<BrokenLink>,
@@ -888,7 +900,7 @@ mod tests {
             let file_path = dir.join(format!("{id}.lepiter"));
             fs::write(&file_path, serde_json::to_vec(&content).unwrap()).unwrap();
         }
-        let index = KnowledgeBase::open(&dir).unwrap();
+        let index = KnowledgeBaseIndex::open(&dir).unwrap();
         (dir, index)
     }
 
@@ -932,6 +944,7 @@ mod tests {
             backlinks: HashMap::new(),
             forward_links: HashMap::new(),
             duplicate_ids: Vec::new(),
+            properties: KbProperties::default(),
             database_id: None,
         };
 
@@ -984,6 +997,7 @@ mod tests {
             backlinks: HashMap::new(),
             forward_links: HashMap::new(),
             duplicate_ids: Vec::new(),
+            properties: KbProperties::default(),
             database_id: None,
         };
 
@@ -1061,6 +1075,7 @@ mod tests {
             backlinks: HashMap::new(),
             forward_links: HashMap::new(),
             duplicate_ids: Vec::new(),
+            properties: KbProperties::default(),
             database_id: None,
         };
 
@@ -1129,7 +1144,7 @@ mod tests {
             ]}
         });
         fs::write(dir.join("p2.lepiter"), page.to_string()).unwrap();
-        let index = KnowledgeBase::open(&dir).unwrap();
+        let index = KnowledgeBaseIndex::open(&dir).unwrap();
         let hits = index.search_hits("rewriteToSecond", true);
         assert_eq!(
             hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
@@ -1146,7 +1161,7 @@ mod tests {
         ]);
         // each open draws new hash keys
         for _ in 0..8 {
-            let hits = KnowledgeBase::open(&dir)
+            let hits = KnowledgeBaseIndex::open(&dir)
                 .unwrap()
                 .search_hits("common", false);
             let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
@@ -1343,7 +1358,7 @@ mod tests {
             for (name, body) in *files {
                 fs::write(dir.join(name), body)?;
             }
-            let index = KnowledgeBase::open(&dir)?;
+            let index = KnowledgeBaseIndex::open(&dir)?;
 
             assert!(index.pages.is_empty(), "{files:?}");
             assert!(index.index_issues.is_empty(), "{files:?}");
@@ -1355,7 +1370,7 @@ mod tests {
     fn open_reports_invalid_json_as_issue() -> anyhow::Result<()> {
         let dir = TestDir::new();
         fs::write(dir.join("broken.lepiter"), b"not json at all")?;
-        let index = KnowledgeBase::open(&dir)?;
+        let index = KnowledgeBaseIndex::open(&dir)?;
 
         assert!(index.pages.is_empty());
         assert_eq!(index.index_issues.len(), 1);
@@ -1367,7 +1382,7 @@ mod tests {
     fn open_reports_wrong_json_structure_as_issue() -> anyhow::Result<()> {
         let dir = TestDir::new();
         fs::write(dir.join("array.lepiter"), b"[1, 2, 3]")?;
-        let index = KnowledgeBase::open(&dir)?;
+        let index = KnowledgeBaseIndex::open(&dir)?;
 
         assert!(index.pages.is_empty());
         assert_eq!(index.index_issues.len(), 1);
@@ -1386,7 +1401,7 @@ mod tests {
     fn open_fills_in_defaults_for_minimal_page() -> anyhow::Result<()> {
         let dir = TestDir::new();
         fs::write(dir.join("mypage.lepiter"), b"{}")?;
-        let index = KnowledgeBase::open(&dir)?;
+        let index = KnowledgeBaseIndex::open(&dir)?;
 
         assert_eq!(index.pages.len(), 1);
         let meta = index.pages.values().next().unwrap();
@@ -1411,10 +1426,10 @@ mod tests {
         fs::write(&a, serde_json::to_vec(&page("first"))?)?;
         fs::write(&b, serde_json::to_vec(&page("second"))?)?;
 
-        let index = KnowledgeBase::open(&dir)?;
+        let index = KnowledgeBaseIndex::open(&dir)?;
 
         assert_eq!(index.pages.len(), 1);
-        let dupes = index.find_duplicate_ids();
+        let dupes = index.duplicate_ids();
         assert_eq!(dupes.len(), 1);
         assert_eq!(dupes[0].id, "shared");
         assert_eq!(dupes[0].paths, vec![a, b]);
@@ -1424,14 +1439,14 @@ mod tests {
     #[test]
     fn open_reports_no_duplicate_ids_for_unique_kb() -> anyhow::Result<()> {
         let (_dir, index) = make_kb_on_disk(&[("p1", "Alpha", &[], "a"), ("p2", "Beta", &[], "b")]);
-        assert!(index.find_duplicate_ids().is_empty());
+        assert!(index.duplicate_ids().is_empty());
         Ok(())
     }
 
     #[test]
     fn load_page_nonexistent_id_errors() -> anyhow::Result<()> {
         let dir = TestDir::new();
-        let index = KnowledgeBase::open(&dir)?;
+        let index = KnowledgeBaseIndex::open(&dir)?;
 
         let err = index.load_page("does-not-exist");
         assert!(err.is_err());
@@ -1444,7 +1459,7 @@ mod tests {
         let dir = TestDir::new();
         let content = json!({"uid": {"uuid": "pg-1"}, "pageType": {"title": "T"}});
         fs::write(dir.join("pg-1.lepiter"), serde_json::to_vec(&content)?)?;
-        let index = KnowledgeBase::open(&dir)?;
+        let index = KnowledgeBaseIndex::open(&dir)?;
         let page = index.load_page("pg-1")?;
 
         assert!(page.content.is_empty());
@@ -1664,7 +1679,7 @@ mod tests {
     #[test]
     fn register_page_adds_and_resorts() {
         let dir = TestDir::new();
-        let mut index = KnowledgeBase::open(&dir).unwrap();
+        let mut index = KnowledgeBaseIndex::open(&dir).unwrap();
         assert!(index.sorted_ids.is_empty());
 
         index.register_page(meta_with_title("alpha", "Alpha"));
@@ -1678,7 +1693,7 @@ mod tests {
     #[test]
     fn register_page_reregistration_no_duplicate() {
         let dir = TestDir::new();
-        let mut index = KnowledgeBase::open(&dir).unwrap();
+        let mut index = KnowledgeBaseIndex::open(&dir).unwrap();
 
         let meta = PageMeta {
             id: "dup".to_string(),
@@ -1729,7 +1744,7 @@ mod tests {
     #[test]
     fn register_page_title_change_updates_exact_title_index() {
         let dir = TestDir::new();
-        let mut index = KnowledgeBase::open(&dir).unwrap();
+        let mut index = KnowledgeBaseIndex::open(&dir).unwrap();
 
         index.register_page(meta_with_title("pg", "Old Title"));
         assert_eq!(
@@ -1752,7 +1767,7 @@ mod tests {
     #[test]
     fn register_page_duplicate_titles_resolve_ambiguous_via_index() {
         let dir = TestDir::new();
-        let mut index = KnowledgeBase::open(&dir).unwrap();
+        let mut index = KnowledgeBaseIndex::open(&dir).unwrap();
 
         index.register_page(meta_with_title("p2", "Shared"));
         index.register_page(meta_with_title("p1", "Shared"));
@@ -1766,7 +1781,7 @@ mod tests {
     #[test]
     fn register_page_rename_out_of_shared_bucket_leaves_other_unique() {
         let dir = TestDir::new();
-        let mut index = KnowledgeBase::open(&dir).unwrap();
+        let mut index = KnowledgeBaseIndex::open(&dir).unwrap();
 
         index.register_page(meta_with_title("p1", "Shared"));
         index.register_page(meta_with_title("p2", "Shared"));
@@ -1814,16 +1829,16 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // analyze_links
+    // scan_all_pages: links
     // -----------------------------------------------------------------------
 
     #[test]
-    fn analyze_links_detects_broken_links() {
+    fn scan_all_pages_detects_broken_links() {
         let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Page One", &[], "see [link](page:nonexistent) here"),
             ("p2", "Page Two", &[], "hello"),
         ]);
-        let result = index.analyze_links();
+        let result = index.scan_all_pages();
         assert_eq!(result.broken_links.len(), 1);
         assert_eq!(result.broken_links[0].source_id, "p1");
         assert_eq!(result.broken_links[0].target, "page:nonexistent");
@@ -1831,19 +1846,19 @@ mod tests {
     }
 
     #[test]
-    fn analyze_links_captures_load_errors() {
+    fn scan_all_pages_captures_load_errors() {
         // Create a valid page, then corrupt its file after indexing.
         let (dir, index) = make_kb_on_disk(&[("p1", "Page One", &[], "hello")]);
         let page_path = dir.join("p1.lepiter");
         fs::write(&page_path, b"NOT VALID JSON").unwrap();
-        let result = index.analyze_links();
+        let result = index.scan_all_pages();
         assert_eq!(result.load_errors.len(), 1);
         assert_eq!(result.load_errors[0].page_id, "p1");
         assert_eq!(result.load_errors[0].title, "Page One");
     }
 
     #[test]
-    fn analyze_links_skips_a_link_in_code_but_not_its_bare_twin() {
+    fn scan_all_pages_skips_a_link_in_code_but_not_its_bare_twin() {
         let (_dir, index) = make_kb_on_disk(&[
             (
                 "p1",
@@ -1853,7 +1868,7 @@ mod tests {
             ),
             ("p2", "Page Two", &[], ""),
         ]);
-        let result = index.analyze_links();
+        let result = index.scan_all_pages();
         assert_eq!(result.broken_links.len(), 1);
         assert!(result.edges.is_empty());
     }
@@ -1868,7 +1883,7 @@ mod tests {
             json!({ "uuid": uuid }).to_string(),
         )
         .unwrap();
-        let index = KnowledgeBase::open(&dir).unwrap();
+        let index = KnowledgeBaseIndex::open(&dir).unwrap();
         (dir, index)
     }
 
@@ -1892,7 +1907,7 @@ mod tests {
                 ("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "By id", &[], ""),
             ],
         );
-        let result = index.analyze_links();
+        let result = index.scan_all_pages();
         let mut targets: Vec<&str> = result.edges.iter().map(|e| e.target.as_str()).collect();
         targets.sort();
         assert_eq!(
@@ -1932,7 +1947,7 @@ mod tests {
                 Some(uuid) => make_kb_with_uuid(uuid, pages),
                 None => make_kb_on_disk(pages),
             };
-            let result = index.analyze_links();
+            let result = index.scan_all_pages();
             let targets: Vec<&str> = result.edges.iter().map(|e| e.target.as_str()).collect();
             assert_eq!(targets, ["p3"], "{db}");
             assert!(result.broken_links.is_empty());
@@ -1949,7 +1964,7 @@ mod tests {
             ("p1", "Page One", &[], "see [link](page:p2) for more"),
             ("p2", "Page Two", &[], "target page"),
         ]);
-        let result = index.analyze_links();
+        let result = index.scan_all_pages();
         let orphans = index.orphan_ids(&result.linked_pages, None);
         // p2 is linked to by p1, so only p1 should be orphan.
         assert_eq!(orphans, vec!["p1"]);
@@ -1961,7 +1976,7 @@ mod tests {
             ("toc", "Table of Contents", &[], "hello"),
             ("p1", "Page One", &[], "world"),
         ]);
-        let result = index.analyze_links();
+        let result = index.scan_all_pages();
         let orphans = index.orphan_ids(&result.linked_pages, Some("toc"));
         // toc excluded, only p1 should be orphan.
         assert_eq!(orphans, vec!["p1"]);
@@ -2010,7 +2025,9 @@ mod tests {
         ]);
         // each open draws new hash keys
         for _ in 0..8 {
-            let dupes = KnowledgeBase::open(&dir).unwrap().find_duplicate_titles();
+            let dupes = KnowledgeBaseIndex::open(&dir)
+                .unwrap()
+                .find_duplicate_titles();
             assert_eq!(dupes.len(), 1);
             assert_eq!(dupes[0].title, "alpha");
             assert_eq!(dupes[0].page_ids.len(), 8);
@@ -2075,18 +2092,18 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // analyze_all
+    // scan_all_pages: everything
     // -----------------------------------------------------------------------
 
     #[test]
-    fn analyze_all_combines_broken_links_and_missing_attachments() {
+    fn scan_all_pages_combines_broken_links_and_missing_attachments() {
         let (_dir, index) = make_kb_on_disk(&[(
             "p1",
             "Alpha",
             &[],
             "see [link](page:nonexistent) and [img](attachments/gone.png)",
         )]);
-        let result = index.analyze_all();
+        let result = index.scan_all_pages();
         assert_eq!(result.broken_links.len(), 1);
         assert_eq!(result.broken_links[0].target, "page:nonexistent");
         assert_eq!(result.missing_attachments.len(), 1);
@@ -2094,12 +2111,12 @@ mod tests {
     }
 
     #[test]
-    fn analyze_all_tracks_linked_pages() {
+    fn scan_all_pages_tracks_linked_pages() {
         let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "see [link](page:p2) here"),
             ("p2", "Beta", &[], "nothing"),
         ]);
-        let result = index.analyze_all();
+        let result = index.scan_all_pages();
         assert!(result.linked_pages.contains("p2"));
         assert!(!result.linked_pages.contains("p1"));
         assert!(result.broken_links.is_empty());
@@ -2107,7 +2124,7 @@ mod tests {
     }
 
     #[test]
-    fn analyze_all_reports_missing_attachment_once_per_page() {
+    fn scan_all_pages_reports_missing_attachment_once_per_page() {
         let (_dir, index) = make_kb_on_disk(&[
             ("p1", "Alpha", &[], "see [img](attachments/missing.png)"),
             (
@@ -2118,7 +2135,7 @@ mod tests {
             ),
             ("p3", "Gamma", &[], "see [img](attachments/missing.png)"),
         ]);
-        let result = index.analyze_all();
+        let result = index.scan_all_pages();
         let reported: Vec<(&str, &str)> = result
             .missing_attachments
             .iter()
@@ -2131,7 +2148,7 @@ mod tests {
     }
 
     #[test]
-    fn analyze_all_mixed_links_and_attachments() {
+    fn scan_all_pages_mixed_links_and_attachments() {
         let (_dir, index) = make_kb_on_disk(&[
             (
                 "p1",
@@ -2146,7 +2163,7 @@ mod tests {
                 "see [link](page:nonexistent) and [ext](https://example.com)",
             ),
         ]);
-        let result = index.analyze_all();
+        let result = index.scan_all_pages();
         // p1 links to p2 (valid), p2 has a broken link
         assert!(result.linked_pages.contains("p2"));
         assert_eq!(result.broken_links.len(), 1);

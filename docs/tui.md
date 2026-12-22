@@ -10,18 +10,19 @@
 - `NewPageTitle`: title input for a new page
 - `Edit`: snippet-level editor (text/code only)
 
-`?` toggles a per-mode help overlay in every mode.
+`?` toggles a help overlay with the keys of the mode in `List`, `Page` and
+`Backlinks`. in the other modes it is typed like any other character.
 
 ## search
 
-- trigger with `/` from any mode
+- trigger with `/` in the list
 - always-on full-text matching:
   - title, id, tags
   - page content (incrementally indexed in background)
 - content matches show snippet previews in the list
 - opening a content-hit result attempts to jump to first visible match
 - `esc` returns to list view
-- in page mode, `/` searches within the page; `n`/`N` jump between matches
+- on a page, `/` searches within the page; `n`/`N` jump between matches
 
 ## rendering
 
@@ -38,8 +39,8 @@
 - navigate snippets with `tab` / `shift+tab`
 - cursor movement with arrow keys, `home`, `end`
 - `ctrl+u` undo (snapshot-based)
-- auto-save after idle (default 500ms, `LEPITER_EDIT_AUTOSAVE_MS`)
-- editable snippets: `textSnippet` and code snippets (`pharoSnippet`, `pythonSnippet`, `javascriptSnippet`, `shellCommandSnippet`, `gemstoneSnippet`)
+- auto-save after idle
+- text snippets and code snippets are editable, see [editor.md](editor.md)
 - non-editable snippets are read-only and tinted light yellow
 - the current snippet is highlighted in-page with a visible cursor marker
 
@@ -73,25 +74,14 @@ external targets:
 
 ## open externally
 
-press `O` in page mode to open the current page with an external command. this
-requires the `LEPITER_OPEN_CMD` environment variable to be set to a shell
-command. the command receives `LEPITER_PAGE_ID` (page uuid) and
-`LEPITER_PAGE_PATH` (absolute path to the `.lepiter` file) as environment
-variables.
+press `O` on a page to open it with the shell command in `LEPITER_OPEN_CMD`,
+which gets the page's id and file, see [configuration.md](configuration.md).
 
 ## caching
 
-tui keeps bounded lru caches:
-
-- parsed pages
-- rendered pages
-
-configure limits with env vars:
-
-- `LEPITER_TUI_PARSED_CACHE` (default `128`)
-- `LEPITER_TUI_RENDERED_CACHE` (default `128`)
-
-the list footer shows cache occupancy and full-text index progress.
+parsed pages, rendered pages and page text for the search are kept in lru caches
+whose sizes are [configurable](configuration.md#caches). the list footer shows
+how full they are and how far the full-text index is.
 
 ## keybindings reference
 

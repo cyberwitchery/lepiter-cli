@@ -9,7 +9,7 @@ rendered lines to display in the tui.
 - plugins are long-lived processes (spawned once, reused per render)
 - plugins are resolved via `LEPITER_PLUGIN_CONFIG`
 - plugins only run for `Node::Unknown` types
-- failures fall back to `[[unknown: <type>]]`
+- a type no plugin handles shows as `[[unknown: <type>]]`, and a plugin that fails as `[[plugin error: <reason>]]`
 
 ## config
 
@@ -116,12 +116,8 @@ lepiter_plugin_main!(handle);
 
 ## runtime settings
 
-- `LEPITER_PLUGIN_CONFIG`: json config file (required to enable plugins)
-- `LEPITER_PLUGIN_CACHE`: max cached render entries (default `128`, `0` disables)
-- `LEPITER_PLUGIN_TIMEOUT_MS`: per-request timeout (default `250`)
-- `LEPITER_PLUGIN_RETRIES`: retries after failures (default `1`)
-- `LEPITER_PLUGIN_STDERR_BYTES`: bytes of plugin stderr kept for error reports
-  (default `2048`, `0` discards stderr)
+the cache size, timeout, retries and stderr limit are environment variables, listed
+in [configuration.md](configuration.md#plugins).
 
 ## limitations
 

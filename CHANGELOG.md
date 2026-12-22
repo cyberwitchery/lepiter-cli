@@ -2,7 +2,7 @@
 
 all notable changes to this project are documented in this file.
 
-## unreleased
+## 0.13.0 - 2026-12-22
 
 ### added
 - `lepiter-core`: `KnowledgeBaseIndex::open`, `KnowledgeBaseIndex::properties`
@@ -70,6 +70,8 @@ all notable changes to this project are documented in this file.
   the pipe, as in `lepiter-cli links | head`, instead of panicking
 - a command whose output cannot be written, say on a full disk, exits with an
   error
+- `serde_json` is updated to 1.0.157, for RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650
 
 ## 0.12.4 - 2026-12-05
 

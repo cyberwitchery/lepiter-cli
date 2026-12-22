@@ -126,6 +126,11 @@ fn corpus_pages_survive_the_roundtrip() {
     assert_roundtrips(&corpus_dir());
 }
 
+#[test]
+fn gt_book_pages_survive_the_roundtrip() {
+    assert_roundtrips(&corpus_dir().with_file_name("gt-book"));
+}
+
 /// each case is a page of its own (id and title are the case name) in one
 /// knowledge base, so one export and one import cover them all;
 /// `assert_roundtrips` names the page that failed.

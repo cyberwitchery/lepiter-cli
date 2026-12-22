@@ -9,6 +9,9 @@ all notable changes to this project are documented in this file.
   (what `lepiter.properties` says, as `KbProperties`) and `PageMeta::from_file`
 - `lepiter-core`: `PageText`, the searchable text of a page, and
   `find_ignore_case`
+- `lepiter-core`: `SNIPPET_TYPES` describes each snippet type once (how it is
+  read, which fields hold its text, its fence language), and
+  `collect_snippet_types_in_file` counts a page's snippets by type
 
 ### deprecated
 - `lepiter-core`: `KnowledgeBase` (use `KnowledgeBaseIndex::open`),
@@ -19,6 +22,9 @@ all notable changes to this project are documented in this file.
 - the reader's search and `search --full-text` match page content the same way:
   each block's own text, without markdown markers, and never across two blocks.
   a match's snippet comes from the block it is in, so every content hit has one
+- `info --detail` counts a page's snippets by where they are rather than by name,
+  so it lists types such as `wardleyMap` and `GraphQL` too
+- `lepiter-core`: `language_to_snippet_type("element")` is `elementSnippet`
 - **breaking**, `lepiter-core`: `KnowledgeBaseIndex`'s `pages`, `sorted_ids`,
   `index_issues` and `duplicate_ids` fields are private; read them with
   `page`, `page_count`, `sorted_pages`, `sorted_ids`, `index_issues` and
@@ -32,6 +38,8 @@ all notable changes to this project are documented in this file.
 ### fixed
 - `import` writes each page atomically, as the editor does, so an interrupted
   run leaves no half-written page
+- the editor edits the field a code snippet's code is read from when that is
+  `string`, `text` or `content`, instead of adding an empty `code`
 - saving from the editor keeps the page file's permissions, and a new page gets
   the default ones; both used to end up readable by the owner only
 - `info`, `ids`, `links`, `show` and `tags` stop quietly when the reader closes

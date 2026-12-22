@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use lepiter_core::{KnowledgeBaseIndex, Node, ParseIssue, collect_node_types_in_file};
+use lepiter_core::{
+    KnowledgeBaseIndex, Node, ParseIssue, SNIPPET_TYPES, SnippetKind, SnippetType,
+    collect_node_types_in_file, collect_snippet_types_in_file,
+};
 
 fn main() -> Result<()> {
     let mut matrix_md = false;
@@ -18,6 +21,17 @@ fn main() -> Result<()> {
 
     let index = KnowledgeBaseIndex::open(&kb_path)?;
     let pages = index.sorted_pages();
+
+    if matrix_md {
+        let mut observed: HashMap<String, usize> = HashMap::new();
+        for page in &pages {
+            for (typ, count) in collect_snippet_types_in_file(&page.path)? {
+                *observed.entry(typ).or_insert(0) += count;
+            }
+        }
+        print_matrix_markdown(&observed);
+        return Ok(());
+    }
 
     let mut global_types: HashMap<String, usize> = HashMap::new();
     let mut unknown_types: HashMap<String, usize> = HashMap::new();
@@ -45,11 +59,6 @@ fn main() -> Result<()> {
                 message: format!("{err:#}"),
             }),
         }
-    }
-
-    if matrix_md {
-        print_matrix_markdown(&global_types, &unknown_types);
-        return Ok(());
     }
 
     println!("pages: {}", pages.len());
@@ -99,137 +108,109 @@ fn collect_unknown_counts(nodes: &[Node], out: &mut HashMap<String, usize>) {
     }
 }
 
-fn print_matrix_markdown(
-    global_types: &HashMap<String, usize>,
-    unknown_types: &HashMap<String, usize>,
-) {
-    let mut rows = global_types
-        .iter()
-        .filter(|(typ, _)| is_snippet_like(typ))
-        .map(|(typ, count)| (typ.clone(), *count))
-        .collect::<Vec<_>>();
-    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+/// one row per snippet type in `SNIPPET_TYPES`, then one per unhandled type observed.
+fn print_matrix_markdown(observed: &HashMap<String, usize>) {
+    let count = |name: &str| observed.get(name).copied().unwrap_or(0);
+    let yes_no = |yes: bool| if yes { "yes" } else { "no" };
 
     println!("# snippet support matrix");
     println!();
     println!(
-        "this matrix is generated from `cargo run -p lepiter-core --example probe -- --matrix-md <kb-path>`."
+        "this matrix is generated from `cargo run -p lepiter-core --example probe -- --matrix-md <kb-path>`:\n\
+         one row per type in `lepiter_core::SNIPPET_TYPES`, then the types it does not handle that\n\
+         the knowledge base has. \"observed\" counts the snippets in that knowledge base."
     );
     println!();
-    println!("| source type | observed | parser mapping | render | link nav | status |");
-    println!("|---|---:|---|---|---|---|");
+    println!(
+        "| source type | observed | parser mapping | render | fence language | editable | link nav | status |"
+    );
+    println!("|---|---:|---|---|---|---|---|---|");
 
-    for (typ, count) in rows {
-        let support = classify_type(&typ, unknown_types.contains_key(&typ));
+    for typ in SNIPPET_TYPES {
+        let support = support(typ.kind);
         println!(
-            "| `{}` | {} | {} | {} | {} | {} |",
-            typ, count, support.mapping, support.render, support.link_nav, support.status
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} |",
+            typ.name,
+            count(typ.name),
+            support.mapping,
+            support.render,
+            typ.language
+                .map_or("-".to_string(), |lang| format!("`{lang}`")),
+            yes_no(typ.is_editable()),
+            support.link_nav,
+            support.status
+        );
+    }
+
+    let mut unhandled: Vec<_> = observed
+        .iter()
+        .filter(|(name, _)| SnippetType::of(name).is_none())
+        .collect();
+    unhandled.sort();
+    for (name, count) in unhandled {
+        println!(
+            "| `{name}` | {count} | `Node::Unknown` | `[[unknown: <type>]]` | - | no | no | fallback |"
         );
     }
 }
 
-fn is_snippet_like(typ: &str) -> bool {
-    typ.ends_with("Snippet") || typ == "pharoRewrite"
+struct Support {
+    mapping: &'static str,
+    render: &'static str,
+    link_nav: &'static str,
+    status: &'static str,
 }
 
-struct SupportInfo<'a> {
-    mapping: &'a str,
-    render: &'a str,
-    link_nav: &'a str,
-    status: &'a str,
-}
-
-fn classify_type<'a>(typ: &'a str, is_unknown: bool) -> SupportInfo<'a> {
-    match typ {
-        _ if is_unknown => SupportInfo {
-            mapping: "`Node::Unknown`",
-            render: "`[[unknown: <type>]]`",
-            link_nav: "no",
-            status: "fallback",
-        },
-        "textSnippet" => SupportInfo {
-            mapping: "`Node::Paragraph`/`Node::Heading`/`Node::Text`",
-            render: "markdown-like",
-            link_nav: "yes",
-            status: "full",
-        },
-        "listSnippet" => SupportInfo {
-            mapping: "`Node::List`",
-            render: "list block",
-            link_nav: "no",
-            status: "full",
-        },
-        "blockQuoteSnippet" | "quoteSnippet" | "commentSnippet" => SupportInfo {
-            mapping: "`Node::Quote`",
-            render: "quote block",
-            link_nav: "no",
-            status: "full",
-        },
-        "linkSnippet" => SupportInfo {
-            mapping: "`Node::Link`",
-            render: "link line",
-            link_nav: "yes",
-            status: "full",
-        },
-        "pictureSnippet" => SupportInfo {
-            mapping: "`Node::Link`",
-            render: "link line (media reference)",
-            link_nav: "yes (target-dependent)",
-            status: "partial",
-        },
-        "youtubeSnippet" => SupportInfo {
-            mapping: "`Node::Link`",
-            render: "link line (youtube url)",
-            link_nav: "yes (target-dependent)",
-            status: "partial",
-        },
-        "pharoSnippet" | "pythonSnippet" | "javascriptSnippet" => SupportInfo {
-            mapping: "`Node::Code`",
-            render: "highlighted code",
-            link_nav: "no",
-            status: "full",
-        },
-        "elementSnippet" => SupportInfo {
-            mapping: "`Node::Code`",
-            render: "code block",
-            link_nav: "no",
-            status: "partial",
-        },
-        "exampleSnippet" | "changesSnippet" => SupportInfo {
-            mapping: "`Node::Paragraph`",
-            render: "`{{gtExample:…}}`/`{{gtChanges:…}}` annotation",
-            link_nav: "no",
-            status: "full",
-        },
-        "wordSnippet" => SupportInfo {
-            mapping: "`Node::Paragraph`",
-            render: "paragraph text",
-            link_nav: "no",
-            status: "full",
-        },
-        "pharoRewrite" => SupportInfo {
-            mapping: "`Node::Rewrite`",
-            render: "rewrite diff block",
-            link_nav: "no",
-            status: "full",
-        },
-        "pharoLinkSnippet" => SupportInfo {
-            mapping: "`Node::Code` (`Node::Link` with a `url`)",
-            render: "highlighted code",
-            link_nav: "with a `url`",
-            status: "full",
-        },
-        "shellCommandSnippet" | "gemstoneSnippet" | "robocoderMetamodelSnippet" => SupportInfo {
-            mapping: "`Node::Code`",
-            render: "code block",
-            link_nav: "no",
-            status: "partial",
-        },
-        _ => SupportInfo {
-            mapping: "`Node::Unknown`",
-            render: "`[[unknown: <type>]]`",
-            link_nav: "no",
-            status: "fallback",
-        },
+fn support(kind: SnippetKind) -> Support {
+    let (mapping, render, link_nav, status) = match kind {
+        SnippetKind::Text => (
+            "`Node::Paragraph`/`Node::Heading`/`Node::Quote`/`Node::Text`",
+            "markdown-like",
+            "yes",
+            "full",
+        ),
+        SnippetKind::Quote => ("`Node::Quote`", "quote block", "no", "full"),
+        SnippetKind::List => ("`Node::List`", "list block", "yes", "full"),
+        SnippetKind::Code => ("`Node::Code`", "code block", "no", "full"),
+        SnippetKind::PharoLink => (
+            "`Node::Code` (`Node::Link` with a `url`)",
+            "code block",
+            "with a `url`",
+            "full",
+        ),
+        SnippetKind::Element => ("`Node::Code`", "code block", "no", "partial"),
+        SnippetKind::Link => ("`Node::Link`", "link line", "yes", "full"),
+        SnippetKind::Picture => (
+            "`Node::Link`",
+            "link line (media reference)",
+            "yes (target-dependent)",
+            "partial",
+        ),
+        SnippetKind::Youtube => (
+            "`Node::Link`",
+            "link line (youtube url)",
+            "yes (target-dependent)",
+            "partial",
+        ),
+        SnippetKind::Rewrite => ("`Node::Rewrite`", "rewrite diff block", "no", "full"),
+        SnippetKind::Word => ("`Node::Paragraph`", "paragraph text", "no", "full"),
+        SnippetKind::Example => (
+            "`Node::Paragraph`",
+            "`{{gtExample:…}}` annotation",
+            "no",
+            "full",
+        ),
+        SnippetKind::Changes => (
+            "`Node::Paragraph`",
+            "`{{gtChanges:…}}` annotation",
+            "no",
+            "full",
+        ),
+    };
+    Support {
+        mapping,
+        render,
+        link_nav,
+        status,
     }
 }

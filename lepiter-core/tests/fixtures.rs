@@ -1,7 +1,10 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use lepiter_core::{KnowledgeBaseIndex, Node, render_page_to_text};
+use lepiter_core::{
+    KnowledgeBaseIndex, Node, SNIPPET_TYPES, collect_snippet_types_in_file, render_page_to_text,
+};
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -75,5 +78,41 @@ fn render_smoke_test() -> Result<()> {
         render_page_to_text(&page),
         "# alpha heading\n\nalpha paragraph\n\n- first item\n- second item\n\n"
     );
+    Ok(())
+}
+
+/// the pages of `gt-book` are real, and hold every handled type the GT book uses.
+#[test]
+fn every_handled_type_in_the_gt_pages_parses() -> Result<()> {
+    // the book has none of these; `corpus` and the parser's tests cover them
+    const ABSENT: &[&str] = &[
+        "quoteSnippet",
+        "listSnippet",
+        "jsonSnippet",
+        "yamlSnippet",
+        "linkSnippet",
+    ];
+    let index = KnowledgeBaseIndex::open(fixtures_dir().with_file_name("gt-book"))?;
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unknown = BTreeSet::new();
+    for meta in index.sorted_pages() {
+        for (typ, count) in collect_snippet_types_in_file(&meta.path)? {
+            *seen.entry(typ).or_insert(0) += count;
+        }
+        for node in index.load_page(&meta.id)?.content {
+            if let Node::Unknown { typ, .. } = node {
+                unknown.insert(typ);
+            }
+        }
+    }
+    for typ in SNIPPET_TYPES {
+        assert_ne!(
+            seen.contains_key(typ.name),
+            ABSENT.contains(&typ.name),
+            "{}",
+            typ.name
+        );
+    }
+    assert_eq!(unknown, BTreeSet::from(["wardleyMap".to_string()]));
     Ok(())
 }

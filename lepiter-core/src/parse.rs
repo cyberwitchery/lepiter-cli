@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::model::{Node, PageMeta};
+use crate::snippet::{SnippetKind, SnippetType};
 use crate::time::Timestamp;
 
 /// maximum number of lines kept in a word-snippet paragraph
@@ -187,23 +188,51 @@ pub(crate) fn parse_item_recursive(item: &Value, out: &mut Vec<Node>) {
 }
 
 fn parse_node(item: &Value) -> Node {
-    let typ = extract_type(item);
+    let Some(name) = extract_type(item) else {
+        return unknown("<missing-type>", item);
+    };
+    let Some(typ) = SnippetType::of(name) else {
+        return unknown(name, item);
+    };
+    let text = || typ.text(item).map(ToOwned::to_owned);
+    let code = |code| Node::Code {
+        language: typ.language.map(ToOwned::to_owned),
+        code,
+    };
 
-    match typ {
-        Some("textSnippet") => parse_text_like_node(item),
-        Some("quoteSnippet") | Some("blockQuoteSnippet") | Some("commentSnippet") => Node::Quote {
-            text: extract_text(item).unwrap_or_default(),
+    match typ.kind {
+        SnippetKind::Text => parse_text_like_node(text().unwrap_or_default()),
+        SnippetKind::Quote => Node::Quote {
+            text: text().unwrap_or_default(),
         },
-        Some("listSnippet") => parse_list_node(item),
-        Some("pictureSnippet") => parse_picture_node(item),
-        Some("youtubeSnippet") => parse_youtube_node(item),
-        Some("elementSnippet") => parse_element_node(item),
-        Some("pharoRewrite") => parse_rewrite_node(item),
-        Some("wordSnippet") => parse_word_node(item),
-        Some("exampleSnippet") => Node::Paragraph {
+        SnippetKind::List => parse_list_node(item),
+        SnippetKind::Code => code(text().unwrap_or_default()),
+        SnippetKind::PharoLink => match extract_link(item) {
+            Some(url) => Node::Link {
+                text: extract_text(item).unwrap_or_else(|| name.to_string()),
+                url,
+            },
+            None => code(text().unwrap_or_default()),
+        },
+        SnippetKind::Element => match text().filter(|c| !c.trim().is_empty()) {
+            Some(text) => code(text),
+            None => unknown(name, item),
+        },
+        SnippetKind::Link => match extract_link(item) {
+            Some(url) => Node::Link {
+                text: text().unwrap_or_else(|| "link".to_string()),
+                url,
+            },
+            None => unknown(name, item),
+        },
+        SnippetKind::Picture => parse_picture_node(item),
+        SnippetKind::Youtube => parse_youtube_node(item),
+        SnippetKind::Rewrite => parse_rewrite_node(item),
+        SnippetKind::Word => parse_word_node(item),
+        SnippetKind::Example => Node::Paragraph {
             text: example_content_as_string(item),
         },
-        Some("changesSnippet") => Node::Paragraph {
+        SnippetKind::Changes => Node::Paragraph {
             text: format!(
                 "{{{{gtChanges:{}}}}}",
                 item.get("fileName")
@@ -211,28 +240,13 @@ fn parse_node(item: &Value) -> Node {
                     .unwrap_or("<missing>")
             ),
         },
-        Some(t @ "pharoLinkSnippet") if has_link(item) => Node::Link {
-            text: extract_text(item).unwrap_or_else(|| t.to_string()),
-            url: extract_link(item).unwrap_or_default(),
-        },
-        Some(t) if is_code_snippet(t) => Node::Code {
-            language: infer_language(Some(t)),
-            code: extract_code(item)
-                .or_else(|| extract_text(item))
-                .unwrap_or_default(),
-        },
-        Some("linkSnippet") if has_link(item) => Node::Link {
-            text: extract_text(item).unwrap_or_else(|| "link".to_string()),
-            url: extract_link(item).unwrap_or_default(),
-        },
-        Some(t) => Node::Unknown {
-            typ: t.to_string(),
-            raw: item.clone(),
-        },
-        None => Node::Unknown {
-            typ: "<missing-type>".to_string(),
-            raw: item.clone(),
-        },
+    }
+}
+
+fn unknown(typ: &str, item: &Value) -> Node {
+    Node::Unknown {
+        typ: typ.to_string(),
+        raw: item.clone(),
     }
 }
 
@@ -271,8 +285,7 @@ fn example_content_as_string(item: &Value) -> String {
     out
 }
 
-fn parse_text_like_node(item: &Value) -> Node {
-    let text = extract_text(item).unwrap_or_default();
+fn parse_text_like_node(text: String) -> Node {
     if let Some((level, heading)) = parse_heading(&text) {
         Node::Heading {
             level,
@@ -322,10 +335,7 @@ fn parse_picture_node(item: &Value) -> Node {
         .unwrap_or_else(|| "picture".to_string());
 
     if url.is_empty() {
-        Node::Unknown {
-            typ: "pictureSnippet".to_string(),
-            raw: item.clone(),
-        }
+        unknown("pictureSnippet", item)
     } else {
         Node::Link { text, url }
     }
@@ -341,27 +351,9 @@ fn parse_youtube_node(item: &Value) -> Node {
     let text = extract_text(item).unwrap_or_else(|| "youtube".to_string());
 
     if url.is_empty() {
-        Node::Unknown {
-            typ: "youtubeSnippet".to_string(),
-            raw: item.clone(),
-        }
+        unknown("youtubeSnippet", item)
     } else {
         Node::Link { text, url }
-    }
-}
-
-fn parse_element_node(item: &Value) -> Node {
-    let code = extract_code(item).or_else(|| extract_text(item));
-    if let Some(code) = code.filter(|c| !c.trim().is_empty()) {
-        Node::Code {
-            language: Some("element".to_string()),
-            code,
-        }
-    } else {
-        Node::Unknown {
-            typ: "elementSnippet".to_string(),
-            raw: item.clone(),
-        }
     }
 }
 
@@ -383,10 +375,7 @@ fn parse_rewrite_node(item: &Value) -> Node {
     let is_method_pattern = item.get("isMethodPattern").and_then(Value::as_bool);
 
     if search.is_empty() && replace.is_empty() {
-        Node::Unknown {
-            typ: "pharoRewrite".to_string(),
-            raw: item.clone(),
-        }
+        unknown("pharoRewrite", item)
     } else {
         Node::Rewrite {
             language: Some("pharo".to_string()),
@@ -428,10 +417,7 @@ fn parse_word_node(item: &Value) -> Node {
     lines.truncate(MAX_WORD_SNIPPET_LINES);
 
     if lines.is_empty() {
-        return Node::Unknown {
-            typ: "wordSnippet".to_string(),
-            raw: item.clone(),
-        };
+        return unknown("wordSnippet", item);
     }
 
     let mut text = lines.join("\n");
@@ -522,28 +508,6 @@ pub fn extract_type(item: &Value) -> Option<&str> {
         .or_else(|| item.get("__type").and_then(Value::as_str))
 }
 
-/// Canonical snippet `__type` ↔ code-fence language mapping. Single source of
-/// truth behind [`is_code_snippet`], [`infer_language`], and
-/// [`language_to_snippet_type`]; each language equals what `infer_language`
-/// derives for the type, so export→import round-trips. Languages must stay
-/// unique so the reverse lookup is unambiguous.
-const CODE_SNIPPET_LANGUAGES: &[(&str, &str)] = &[
-    ("pharoSnippet", "pharo"),
-    ("pythonSnippet", "python"),
-    ("javascriptSnippet", "javascript"),
-    ("jsonSnippet", "json"),
-    ("yamlSnippet", "yaml"),
-    ("shellCommandSnippet", "shellcommand"),
-    ("gemstoneSnippet", "gemstone"),
-    ("pharoLinkSnippet", "pharolink"),
-    ("robocoderMetamodelSnippet", "robocodermetamodel"),
-];
-
-/// Returns `true` if the given snippet type name is a code snippet.
-pub fn is_code_snippet(typ: &str) -> bool {
-    CODE_SNIPPET_LANGUAGES.iter().any(|(t, _)| *t == typ)
-}
-
 fn extract_text(item: &Value) -> Option<String> {
     item.get("string")
         .and_then(Value::as_str)
@@ -560,17 +524,6 @@ fn extract_text(item: &Value) -> Option<String> {
         })
 }
 
-fn extract_code(item: &Value) -> Option<String> {
-    item.get("code")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            item.get("source")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-}
-
 fn extract_link(item: &Value) -> Option<String> {
     item.get("url")
         .and_then(Value::as_str)
@@ -582,39 +535,35 @@ fn extract_link(item: &Value) -> Option<String> {
         })
 }
 
-fn has_link(item: &Value) -> bool {
-    item.get("url").and_then(Value::as_str).is_some()
-        || item.get("href").and_then(Value::as_str).is_some()
+fn read_json(path: &Path) -> Result<Value> {
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    serde_json::from_reader(BufReader::new(file)).with_context(|| "failed to decode JSON")
 }
 
-fn infer_language(typ: Option<&str>) -> Option<String> {
-    let typ = typ?;
-    if let Some((_, lang)) = CODE_SNIPPET_LANGUAGES.iter().find(|(t, _)| *t == typ) {
-        return Some((*lang).to_string());
-    }
-    if typ.ends_with("Snippet") {
-        Some(typ.trim_end_matches("Snippet").to_lowercase())
-    } else {
-        None
-    }
+/// Counts the snippets of each type in one page file, nested ones included. A
+/// snippet is what a page's or another snippet's `children` hold, so types
+/// without `Snippet` in their name count too.
+pub fn collect_snippet_types_in_file(path: &Path) -> Result<HashMap<String, usize>> {
+    let mut out = HashMap::new();
+    collect_snippet_types_value(&read_json(path)?, &mut out);
+    Ok(out)
 }
 
-/// Maps a code-fence language back to its snippet `__type`, inverting
-/// `infer_language` over the canonical table. Returns `None` when no code
-/// snippet type produces that language.
-pub fn language_to_snippet_type(lang: &str) -> Option<&'static str> {
-    CODE_SNIPPET_LANGUAGES
-        .iter()
-        .find(|(_, l)| *l == lang)
-        .map(|(t, _)| *t)
+fn collect_snippet_types_value(parent: &Value, out: &mut HashMap<String, usize>) {
+    let items = parent
+        .get("children")
+        .and_then(|children| children.get("items"))
+        .and_then(Value::as_array);
+    for item in items.into_iter().flatten() {
+        let typ = extract_type(item).unwrap_or("<missing-type>");
+        *out.entry(typ.to_string()).or_insert(0) += 1;
+        collect_snippet_types_value(item, out);
+    }
 }
 
 /// Collects all observed `type`/`__type` values and their counts in one page file.
 pub fn collect_node_types_in_file(path: &Path) -> Result<HashMap<String, usize>> {
-    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let reader = BufReader::new(file);
-    let raw: Value = serde_json::from_reader(reader).with_context(|| "failed to decode JSON")?;
-
+    let raw = read_json(path)?;
     let mut out = HashMap::new();
     collect_node_types_value(&raw, &mut out);
     Ok(out)
@@ -830,28 +779,6 @@ mod tests {
                 "{changes}"
             );
         }
-    }
-
-    #[test]
-    fn code_snippet_table_round_trips() {
-        for &(typ, lang) in CODE_SNIPPET_LANGUAGES {
-            assert!(is_code_snippet(typ), "{typ} should be a code snippet");
-            assert_eq!(
-                infer_language(Some(typ)).as_deref(),
-                Some(lang),
-                "{typ} infers wrong language"
-            );
-            assert_eq!(
-                language_to_snippet_type(lang),
-                Some(typ),
-                "{lang} maps back to wrong type"
-            );
-        }
-        // unknown `*Snippet` types still infer via the strip-suffix fallback.
-        assert_eq!(infer_language(Some("fooSnippet")).as_deref(), Some("foo"));
-        assert_eq!(infer_language(None), None);
-        assert_eq!(language_to_snippet_type("foo"), None);
-        assert!(!is_code_snippet("textSnippet"));
     }
 
     #[test]

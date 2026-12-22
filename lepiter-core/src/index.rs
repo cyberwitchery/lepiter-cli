@@ -10,7 +10,7 @@ use walkdir::WalkDir;
 
 use serde::Serialize;
 
-use crate::inline_link::LinkKind;
+use crate::inline::LinkKind;
 use crate::model::{
     AttachmentResolver, LinkTargetKind, Node, Page, PageId, PageMeta, ParseIssue, SearchHit,
     SearchMatchKind, TitleResolution,
@@ -19,8 +19,8 @@ use crate::parse::parse_item_recursive;
 use crate::properties::KbProperties;
 use crate::search::page_content_contains;
 use crate::util::{
-    PageAnnotation, extract_attachment_relative, extract_links, extract_page_annotations,
-    extract_uuid_like, is_external_target, uid_from_base36, uid_from_uuid, uuid_from_uid,
+    ExtractedLinks, PageAnnotation, extract_attachment_relative, extract_links, extract_uuid_like,
+    is_external_target, uid_from_base36, uid_from_uuid, uuid_from_uid,
 };
 
 /// Indexed knowledge base metadata with lazy page loading.
@@ -455,42 +455,27 @@ impl KnowledgeBaseIndex {
         Some((id.clone(), kind))
     }
 
-    /// every link in `nodes`: the inline ones, then the page annotations.
+    /// every link in `nodes`: the inline ones, then the `{{gtPage:…}}`
+    /// annotations that name this knowledge base.
     fn page_links(&self, nodes: &[Node]) -> Vec<PageLink> {
-        let inline = self.inline_links(nodes).into_iter();
-        let annotated = self.annotation_links(nodes).into_iter();
-        inline
-            .map(|(target, kind)| (target, kind, true))
-            .chain(annotated.map(|(target, kind)| (target, kind, false)))
-            .map(|(target, kind, inline)| PageLink {
-                target,
-                kind,
-                inline,
-            })
-            .collect()
-    }
-
-    /// the inline links in `nodes`, each target with what it links to.
-    fn inline_links(&self, nodes: &[Node]) -> Vec<(String, LinkTargetKind)> {
-        extract_links(nodes)
-            .into_iter()
-            .map(|(kind, name)| {
-                let link = self.classify_link(kind, &name);
-                let target = match kind {
-                    LinkKind::Wiki => name.trim().to_string(),
-                    LinkKind::Markdown => name,
-                };
-                (target, link)
-            })
-            .collect()
-    }
-
-    /// the `{{gtPage:…}}` annotations in `nodes` naming this knowledge base, with what each links to.
-    fn annotation_links(&self, nodes: &[Node]) -> Vec<(String, LinkTargetKind)> {
-        extract_page_annotations(nodes)
+        let ExtractedLinks { links, annotations } = extract_links(nodes);
+        let inline = links.into_iter().map(|(link_kind, name)| PageLink {
+            kind: self.classify_link(link_kind, &name),
+            target: match link_kind {
+                LinkKind::Wiki => name.trim().to_string(),
+                LinkKind::Markdown => name,
+            },
+            inline: true,
+        });
+        let annotated = annotations
             .iter()
             .filter_map(|annotation| self.classify_page_annotation(annotation))
-            .collect()
+            .map(|(target, kind)| PageLink {
+                target,
+                kind,
+                inline: false,
+            });
+        inline.chain(annotated).collect()
     }
 
     /// Builds the reverse link index by loading every page, extracting link
@@ -1313,11 +1298,12 @@ mod tests {
         ];
         for (text, target, kind) in cases {
             let nodes = [Node::Paragraph { text: text.into() }];
-            assert_eq!(
-                index.inline_links(&nodes),
-                [(target.to_string(), kind)],
-                "{text:?}"
-            );
+            let links = index.page_links(&nodes);
+            let found = links
+                .iter()
+                .map(|link| (link.target.as_str(), &link.kind))
+                .collect::<Vec<_>>();
+            assert_eq!(found, [(target, &kind)], "{text:?}");
         }
         let edges = index.scan_all_pages().edges;
         assert_eq!(edges.len(), 1);

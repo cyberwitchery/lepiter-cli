@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-use crate::inline_link::LinkKind;
+use crate::inline::{InlineKind, LinkKind, tokenize_inline};
 use crate::model::{AttachmentError, AttachmentResult, Node};
 
 /// Extracts raw link target strings from a node tree.
@@ -9,6 +9,7 @@ use crate::model::{AttachmentError, AttachmentResult, Node};
 /// syntax in text-bearing nodes.
 pub fn extract_link_targets(nodes: &[Node]) -> Vec<String> {
     extract_links(nodes)
+        .links
         .into_iter()
         .map(|(kind, name)| match kind {
             LinkKind::Wiki => name.trim().to_string(),
@@ -17,29 +18,53 @@ pub fn extract_link_targets(nodes: &[Node]) -> Vec<String> {
         .collect()
 }
 
-/// each link in a node tree as its kind and [`crate::InlineLink::name`], in
-/// source order; a `Node::Link` url is a markdown link.
-pub(crate) fn extract_links(nodes: &[Node]) -> Vec<(LinkKind, String)> {
-    let mut out = Vec::new();
+/// what the text of a node tree links to, each in source order.
+#[derive(Debug, Default)]
+pub(crate) struct ExtractedLinks {
+    /// each link's kind and [`crate::InlineLink::name`]; a `Node::Link` url is a
+    /// markdown link.
+    pub(crate) links: Vec<(LinkKind, String)>,
+    /// the `{{gtPage:…}}` annotations.
+    pub(crate) annotations: Vec<PageAnnotation>,
+}
+
+pub(crate) fn extract_links(nodes: &[Node]) -> ExtractedLinks {
+    let mut out = ExtractedLinks::default();
+    collect_links(nodes, &mut out);
+    out
+}
+
+fn collect_links(nodes: &[Node], out: &mut ExtractedLinks) {
     for node in nodes {
         match node {
-            Node::Link { url, .. } => out.push((LinkKind::Markdown, url.clone())),
+            Node::Link { url, .. } => out.links.push((LinkKind::Markdown, url.clone())),
             Node::Paragraph { text }
             | Node::Text { text }
             | Node::Quote { text }
-            | Node::Heading { text, .. } => out.extend(
-                crate::inline_link::scan_inline_links(text)
-                    .map(|link| (link.kind, link.name.to_string())),
-            ),
+            | Node::Heading { text, .. } => {
+                for token in tokenize_inline(text) {
+                    match token.kind {
+                        InlineKind::Link { link, .. } => {
+                            out.links.push((link.kind, link.name.to_string()));
+                        }
+                        InlineKind::Annotation => {
+                            let body = &text[token.range.start + 2..token.range.end - 2];
+                            if let Some(body) = body.strip_prefix("gtPage:") {
+                                out.annotations.push(parse_page_annotation(body));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             Node::List { items } => {
                 for item in items {
-                    out.extend(extract_links(item));
+                    collect_links(item, out);
                 }
             }
             _ => {}
         }
     }
-    out
 }
 
 /// the page a `{{gtPage:…}}` annotation names.
@@ -51,55 +76,6 @@ pub(crate) struct PageAnnotation {
     pub(crate) id: Option<String>,
     /// `db=`: the knowledge base's uid in base36.
     pub(crate) db: Option<String>,
-}
-
-/// the `{{gtPage:…}}` annotations in the text [`extract_link_targets`] reads,
-/// outside inline code and links.
-pub(crate) fn extract_page_annotations(nodes: &[Node]) -> Vec<PageAnnotation> {
-    let mut out = Vec::new();
-    for node in nodes {
-        match node {
-            Node::Paragraph { text }
-            | Node::Text { text }
-            | Node::Quote { text }
-            | Node::Heading { text, .. } => page_annotations_in(text, &mut out),
-            Node::List { items } => {
-                for item in items {
-                    out.extend(extract_page_annotations(item));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn page_annotations_in(text: &str, out: &mut Vec<PageAnnotation>) {
-    let bytes = text.as_bytes();
-    let mut links = crate::inline_link::scan_inline_links(text).peekable();
-    let mut i = 0;
-    while i < bytes.len() {
-        if let Some(next) = crate::inline_link::past_backtick_run(text, i) {
-            i = next;
-            continue;
-        }
-        while links.next_if(|link| link.range.start < i).is_some() {}
-        if let Some(link) = links.next_if(|link| link.range.start == i) {
-            i = link.range.end;
-            continue;
-        }
-        if bytes[i..].starts_with(b"{{") && !crate::inline_link::is_escaped(bytes, i) {
-            let Some(len) = text[i + 2..].find("}}") else {
-                break;
-            };
-            if let Some(body) = text[i + 2..i + 2 + len].strip_prefix("gtPage:") {
-                out.push(parse_page_annotation(body));
-            }
-            i += len + 4;
-            continue;
-        }
-        i += 1;
-    }
 }
 
 /// reads `|`-separated items; the first `db=`, `id=` and bare title win.
@@ -286,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_page_annotations_skips_code_links_and_escapes() {
+    fn page_annotations_skip_code_links_and_escapes() {
         let nodes = vec![Node::Paragraph {
             text: concat!(
                 r"`{{gtPage:A}}` [{{gtPage:B}}](u) \{{gtPage:C}} {{see [a](b)}} [{{gtPage:F}}](u) ",
@@ -295,7 +271,7 @@ mod tests {
             .into(),
         }];
         assert_eq!(
-            extract_page_annotations(&nodes),
+            extract_links(&nodes).annotations,
             vec![
                 PageAnnotation {
                     name: Some("D ".into()),

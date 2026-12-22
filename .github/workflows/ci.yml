@@ -15,47 +15,13 @@ permissions:
   contents: read
 
 jobs:
-  lint:
-    name: Lint (fmt + clippy)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Rustfmt
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-  docs:
-    name: Docs
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Build docs (warnings denied)
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps
+  rust:
+    name: Rust
+    uses: cyberwitchery/.github/.github/workflows/rust-ci.yml@6d128fb9881ce67f813961f072c66070dbcf1a74 # main
+    with:
+      coverage-args: --package lepiter-core --all-features
+      coverage-threshold: 75
+      unsafe-budget-args: --workspace-only
 
   snippet-matrix:
     name: Snippet Matrix
@@ -78,84 +44,10 @@ jobs:
       - name: Ensure matrix docs are committed
         run: git diff --exit-code -- docs/snippet-support-matrix.md
 
-  tests-and-coverage:
-    name: Tests + Coverage (>=75%)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          components: llvm-tools-preview
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cargo-llvm-cov
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Run tests
-        run: cargo test --workspace
-
-      - name: Coverage (lepiter-core >= 75% lines)
-        run: cargo llvm-cov --package lepiter-core --all-features --fail-under-lines 75 --summary-only
-
-  deny:
-    name: Deny
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cargo-deny
-
-      - name: cargo-deny
-        run: cargo deny check
-
-  unsafe-gate:
-    name: Unsafe Gate
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Check unsafe budget
-        uses: cyberwitchery/unsafe-budget@76075fa4d8d975ddbab7234feb00a9a751e07f29 # v0.6.1
-        with:
-          mode: check
-          args: --workspace-only
-
-  sbom:
-    name: SBOM
-    uses: cyberwitchery/.github/.github/workflows/sbom.yml@64ffd6a08c3e9626a681c8be1c8ad056765f3b85 # main
-    with:
-      mode: report
-
   success:
     name: Success
     if: always()
-    needs: [lint, docs, snippet-matrix, tests-and-coverage, deny, unsafe-gate, sbom]
+    needs: [rust, snippet-matrix]
     runs-on: ubuntu-latest
     steps:
       - name: Check results

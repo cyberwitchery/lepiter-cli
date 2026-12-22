@@ -690,7 +690,6 @@ enum Snippet {
         url: String,
     },
     Rewrite {
-        language: Option<String>,
         search: String,
         replace: String,
         scope: Option<String>,
@@ -865,8 +864,8 @@ fn parse_code_block(
     *lines = rest;
 
     // diff rewrite block: ```diff <lang>
-    if let Some(rewrite_lang) = info.strip_prefix("diff ")
-        && let Some(snippet) = try_parse_rewrite_block(rewrite_lang.trim(), &body)
+    if info.starts_with("diff ")
+        && let Some(snippet) = try_parse_rewrite_block(&body)
     {
         return (vec![snippet], true);
     }
@@ -886,7 +885,8 @@ fn parse_code_block(
     )
 }
 
-fn try_parse_rewrite_block(lang: &str, all_lines: &[&str]) -> Option<Snippet> {
+/// reads the body of a `diff` fence. its language is not kept: every rewrite is a pharoRewrite.
+fn try_parse_rewrite_block(all_lines: &[&str]) -> Option<Snippet> {
     let mut scope = None;
     let mut is_method_pattern = None;
     let mut search_lines = Vec::new();
@@ -909,14 +909,7 @@ fn try_parse_rewrite_block(lang: &str, all_lines: &[&str]) -> Option<Snippet> {
         return None;
     }
 
-    let language = if lang.is_empty() {
-        None
-    } else {
-        Some(lang.to_string())
-    };
-
     Some(Snippet::Rewrite {
-        language,
         search: search_lines.join("\n"),
         replace: replace_lines.join("\n"),
         scope,
@@ -989,7 +982,6 @@ fn snippet_json(snippet: &Snippet) -> serde_json::Value {
             "url": url
         }),
         Snippet::Rewrite {
-            language,
             search,
             replace,
             scope,
@@ -1006,8 +998,6 @@ fn snippet_json(snippet: &Snippet) -> serde_json::Value {
             if let Some(is_method) = is_method_pattern {
                 obj["isMethodPattern"] = json!(is_method);
             }
-            // language is implicit in the __type
-            let _ = language;
             obj
         }
         Snippet::Unknown { typ } => json!({ "__type": typ }),
@@ -1070,6 +1060,7 @@ fn build_page_json(fm: &Frontmatter, snippets: &[Snippet]) -> serde_json::Value 
 mod tests {
     use super::super::export::build_frontmatter;
     use super::*;
+    use crate::test_util::TestDir;
     use lepiter_core::{
         BlockEscaping, Node, Page, is_standalone_link, parse_node_from_raw,
         render_nodes_to_text_with,
@@ -1424,11 +1415,7 @@ mod tests {
         // `tempfile` picks the name: a timestamp cannot, because `SystemTime::now`
         // ticks at microsecond granularity here, so two tests in the same process
         // stamp the same value and share a directory.
-        let dir = tempfile::Builder::new()
-            .prefix("lepiter-import-traversal-")
-            .tempdir()
-            .expect("temp dir")
-            .keep();
+        let dir = TestDir::new();
         let input_dir = dir.join("input");
         let out_dir = dir.join("output");
         std::fs::create_dir_all(&input_dir).unwrap();
@@ -1455,8 +1442,6 @@ mod tests {
         assert!(!dir.join("escaped.lepiter").exists());
         assert!(!out_dir.join("../escaped.lepiter").exists());
         assert!(out_dir.join("good-id.lepiter").exists());
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1464,11 +1449,7 @@ mod tests {
         // `tempfile` picks the name: a timestamp cannot, because `SystemTime::now`
         // ticks at microsecond granularity here, so two tests in the same process
         // stamp the same value and share a directory.
-        let dir = tempfile::Builder::new()
-            .prefix("lepiter-import-dup-")
-            .tempdir()
-            .expect("temp dir")
-            .keep();
+        let dir = TestDir::new();
         let input_dir = dir.join("input");
         let out_dir = dir.join("output");
         std::fs::create_dir_all(&input_dir).unwrap();
@@ -1519,8 +1500,6 @@ mod tests {
             })
             .count();
         assert_eq!(count, 2);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1833,13 +1812,11 @@ mod tests {
         assert_eq!(snippets.len(), 1);
         match &snippets[0] {
             Snippet::Rewrite {
-                language,
                 search,
                 replace,
                 scope,
                 is_method_pattern,
             } => {
-                assert_eq!(language.as_deref(), Some("pharo"));
                 assert_eq!(search, "oldMethod");
                 assert_eq!(replace, "newMethod");
                 assert_eq!(scope.as_deref(), Some("MyClass"));
@@ -2018,7 +1995,6 @@ mod tests {
             updated_at: None,
         };
         let snippets = vec![Snippet::Rewrite {
-            language: Some("pharo".to_string()),
             search: "old".to_string(),
             replace: "new".to_string(),
             scope: Some("MyClass".to_string()),
@@ -2106,11 +2082,7 @@ mod tests {
         // `tempfile` picks the name: a timestamp cannot, because `SystemTime::now`
         // ticks at microsecond granularity here, so two tests in the same process
         // stamp the same value and share a directory.
-        let dir = tempfile::Builder::new()
-            .prefix("lepiter-import-test-")
-            .tempdir()
-            .expect("temp dir")
-            .keep();
+        let dir = TestDir::new();
         let out_dir = dir.join("output");
         let input_dir = dir.join("input");
         std::fs::create_dir_all(&input_dir).unwrap();
@@ -2153,7 +2125,5 @@ mod tests {
         let beta_items = beta["children"]["items"].as_array().unwrap();
         let text_item = &beta_items[0];
         assert_eq!(text_item["string"], "see [link](page:id-alpha) here");
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

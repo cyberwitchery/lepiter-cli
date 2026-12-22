@@ -6,6 +6,8 @@ mod import;
 mod info;
 mod links;
 mod list;
+mod output;
+mod page_json;
 mod search;
 mod show;
 mod tags;
@@ -173,6 +175,7 @@ fn resolve_page_id_by_title(index: &KnowledgeBaseIndex, title: &str) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::TestDir;
 
     const SPEC: ArgSpec<'static> = ArgSpec {
         usage: "usage: lepiter-cli demo [--json] [--for <tag>] [kb-path]",
@@ -243,27 +246,15 @@ mod tests {
 
     // --- read_kb_properties ---
 
-    fn props_temp_dir(tag: &str) -> PathBuf {
-        // `tempfile` picks the name: a timestamp cannot, because `SystemTime::now`
-        // ticks at microsecond granularity here, so two tests in the same process
-        // stamp the same value and share a directory.
-        tempfile::Builder::new()
-            .prefix(&format!("lepiter-props-{tag}-"))
-            .tempdir()
-            .expect("temp dir")
-            .keep()
-    }
-
     #[test]
     fn read_kb_properties_absent_is_none() {
-        let dir = props_temp_dir("absent");
+        let dir = TestDir::new();
         assert!(read_kb_properties(&dir).unwrap().is_none());
-        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn read_kb_properties_parses_valid_json() {
-        let dir = props_temp_dir("valid");
+        let dir = TestDir::new();
         fs::write(
             dir.join("lepiter.properties"),
             br#"{"tableOfContents":"toc-id"}"#,
@@ -271,23 +262,20 @@ mod tests {
         .unwrap();
         let props = read_kb_properties(&dir).unwrap().unwrap();
         assert_eq!(props["tableOfContents"], "toc-id");
-        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn read_kb_properties_malformed_json_is_none() {
-        let dir = props_temp_dir("malformed");
+        let dir = TestDir::new();
         fs::write(dir.join("lepiter.properties"), b"{not valid json").unwrap();
         assert!(read_kb_properties(&dir).unwrap().is_none());
-        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn read_kb_properties_io_error_is_propagated() {
-        let dir = props_temp_dir("ioerr");
+        let dir = TestDir::new();
         // A directory in place of the file makes the read fail with a non-NotFound error.
         fs::create_dir(dir.join("lepiter.properties")).unwrap();
         assert!(read_kb_properties(&dir).is_err());
-        fs::remove_dir_all(&dir).ok();
     }
 }

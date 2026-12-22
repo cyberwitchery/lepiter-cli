@@ -1,9 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use anyhow::Result;
 use lepiter_core::{BrokenLink, KnowledgeBaseIndex, PageId, ParseIssue};
+use serde::Serialize;
 
+use super::output::{BrokenLinkJson, PageRefJson, print, title_or_id, write_json};
 use super::{ArgSpec, open_kb, parse_args, read_kb_properties};
 
 const SPEC: ArgSpec<'static> = ArgSpec {
@@ -83,13 +86,13 @@ pub fn print_kb_info(kb_path: PathBuf, detail: bool, json: bool) -> Result<()> {
         index: &index,
     };
 
-    if json {
-        print_kb_info_json(&info);
-    } else {
-        print_kb_info_text(&info);
-    }
-
-    Ok(())
+    print(|out| {
+        if json {
+            write_kb_info_json(out, &info)
+        } else {
+            write_kb_info_text(out, &info)
+        }
+    })
 }
 
 struct DetailedInfo {
@@ -159,162 +162,151 @@ fn is_snippet_type(typ: &str) -> bool {
     typ.ends_with("Snippet") || typ.ends_with("Rewrite") || typ.ends_with("snippet")
 }
 
-fn print_kb_info_text(info: &KbInfo<'_>) {
-    println!("Knowledge Base");
-    println!("  path: {}", info.path);
-    println!("  name: {}", info.name);
-    println!("  uuid: {}", info.uuid);
-    println!("  schema: {}", info.schema);
-    println!("  table_of_contents: {}", info.table_of_contents);
-    println!("  pages: {}", info.page_count);
-    println!("  unique_tags: {}", info.tag_counts.len());
-    println!("  index_issues: {}", info.index_issues.len());
+fn write_kb_info_text(out: &mut impl Write, info: &KbInfo<'_>) -> io::Result<()> {
+    writeln!(out, "Knowledge Base")?;
+    writeln!(out, "  path: {}", info.path)?;
+    writeln!(out, "  name: {}", info.name)?;
+    writeln!(out, "  uuid: {}", info.uuid)?;
+    writeln!(out, "  schema: {}", info.schema)?;
+    writeln!(out, "  table_of_contents: {}", info.table_of_contents)?;
+    writeln!(out, "  pages: {}", info.page_count)?;
+    writeln!(out, "  unique_tags: {}", info.tag_counts.len())?;
+    writeln!(out, "  index_issues: {}", info.index_issues.len())?;
     match (info.min_updated, info.max_updated) {
         (Some(min), Some(max)) => {
-            println!(
+            writeln!(
+                out,
                 "  updated_range: {} .. {}",
                 min.to_rfc3339(),
                 max.to_rfc3339()
-            );
+            )?;
         }
-        _ => println!("  updated_range: <none>"),
+        _ => writeln!(out, "  updated_range: <none>")?,
     }
 
     if !info.index_issues.is_empty() {
-        println!("\nIndex Issues:");
+        writeln!(out, "\nIndex Issues:")?;
         for issue in info.index_issues {
-            println!("  - {}: {}", issue.path.display(), issue.message);
+            writeln!(out, "  - {}: {}", issue.path.display(), issue.message)?;
         }
     }
 
     if let Some(detail) = info.detailed {
-        println!("\nBroken Links ({}):", detail.broken_links.len());
+        writeln!(out, "\nBroken Links ({}):", detail.broken_links.len())?;
         if detail.broken_links.is_empty() {
-            println!("  (none)");
+            writeln!(out, "  (none)")?;
         } else {
             for link in &detail.broken_links {
-                println!("  - {} -> {}", link.source_title, link.target);
+                writeln!(out, "  - {} -> {}", link.source_title, link.target)?;
             }
         }
 
-        println!("\nOrphan Pages ({}):", detail.orphan_ids.len());
+        writeln!(out, "\nOrphan Pages ({}):", detail.orphan_ids.len())?;
         if detail.orphan_ids.is_empty() {
-            println!("  (none)");
+            writeln!(out, "  (none)")?;
         } else {
             for id in &detail.orphan_ids {
-                let title = info
-                    .index
-                    .pages
-                    .get(id)
-                    .map(|m| m.title.as_str())
-                    .unwrap_or(id);
-                println!("  - {title}");
+                writeln!(out, "  - {}", title_or_id(info.index, id))?;
             }
         }
 
-        println!("\nTag Distribution ({}):", info.tag_counts.len());
+        writeln!(out, "\nTag Distribution ({}):", info.tag_counts.len())?;
         if info.tag_counts.is_empty() {
-            println!("  (none)");
+            writeln!(out, "  (none)")?;
         } else {
             let mut sorted: Vec<_> = info.tag_counts.iter().collect();
             sorted.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
             for (tag, count) in sorted {
-                println!("  {count:>4}  {tag}");
+                writeln!(out, "  {count:>4}  {tag}")?;
             }
         }
 
-        println!("\nSnippet Types ({}):", detail.snippet_types.len());
+        writeln!(out, "\nSnippet Types ({}):", detail.snippet_types.len())?;
         if detail.snippet_types.is_empty() {
-            println!("  (none)");
+            writeln!(out, "  (none)")?;
         } else {
             for (typ, count) in &detail.snippet_types {
-                println!("  {count:>4}  {typ}");
+                writeln!(out, "  {count:>4}  {typ}")?;
             }
         }
     }
+
+    Ok(())
 }
 
-fn print_kb_info_json(info: &KbInfo<'_>) {
-    let mut obj = serde_json::Map::new();
-    obj.insert("path".into(), serde_json::json!(info.path));
-    obj.insert("name".into(), serde_json::json!(info.name));
-    obj.insert("uuid".into(), serde_json::json!(info.uuid));
-    obj.insert("schema".into(), serde_json::json!(info.schema));
-    obj.insert(
-        "table_of_contents".into(),
-        serde_json::json!(info.table_of_contents),
-    );
-    obj.insert("pages".into(), serde_json::json!(info.page_count));
-    obj.insert(
-        "unique_tags".into(),
-        serde_json::json!(info.tag_counts.len()),
-    );
-    obj.insert(
-        "index_issues".into(),
-        serde_json::json!(info.index_issues.len()),
-    );
-    let updated_range = match (info.min_updated, info.max_updated) {
-        (Some(min), Some(max)) => serde_json::json!({
-            "min": min.to_rfc3339(),
-            "max": max.to_rfc3339(),
+/// The summary, as `info --json` prints it.
+#[derive(Serialize)]
+struct KbInfoJson<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broken_links: Option<Vec<BrokenLinkJson<'a>>>,
+    index_issues: usize,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    orphan_pages: Option<Vec<PageRefJson<'a>>>,
+    pages: usize,
+    path: &'a str,
+    schema: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snippet_types: Option<BTreeMap<&'a str, usize>>,
+    table_of_contents: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag_distribution: Option<BTreeMap<&'a str, usize>>,
+    unique_tags: usize,
+    updated_range: Option<UpdatedRangeJson>,
+    uuid: &'a str,
+}
+
+#[derive(Serialize)]
+struct UpdatedRangeJson {
+    max: String,
+    min: String,
+}
+
+fn write_kb_info_json(out: &mut impl Write, info: &KbInfo<'_>) -> io::Result<()> {
+    let detail = info.detailed;
+    let json = KbInfoJson {
+        broken_links: detail.map(|d| d.broken_links.iter().map(Into::into).collect()),
+        index_issues: info.index_issues.len(),
+        name: &info.name,
+        orphan_pages: detail.map(|d| {
+            d.orphan_ids
+                .iter()
+                .map(|id| PageRefJson::new(info.index, id))
+                .collect()
         }),
-        _ => serde_json::Value::Null,
+        pages: info.page_count,
+        path: &info.path,
+        schema: &info.schema,
+        snippet_types: detail.map(|d| {
+            d.snippet_types
+                .iter()
+                .map(|(typ, count)| (typ.as_str(), *count))
+                .collect()
+        }),
+        table_of_contents: &info.table_of_contents,
+        tag_distribution: detail.map(|_| {
+            info.tag_counts
+                .iter()
+                .map(|(tag, count)| (tag.as_str(), *count))
+                .collect()
+        }),
+        unique_tags: info.tag_counts.len(),
+        updated_range: info
+            .min_updated
+            .zip(info.max_updated)
+            .map(|(min, max)| UpdatedRangeJson {
+                max: max.to_rfc3339(),
+                min: min.to_rfc3339(),
+            }),
+        uuid: &info.uuid,
     };
-    obj.insert("updated_range".into(), updated_range);
-
-    if let Some(detail) = info.detailed {
-        let broken: Vec<serde_json::Value> = detail
-            .broken_links
-            .iter()
-            .map(|link| {
-                serde_json::json!({
-                    "source_title": link.source_title,
-                    "source_id": link.source_id,
-                    "target": link.target,
-                })
-            })
-            .collect();
-        obj.insert("broken_links".into(), serde_json::Value::Array(broken));
-
-        let orphans: Vec<serde_json::Value> = detail
-            .orphan_ids
-            .iter()
-            .map(|id| {
-                let title = info
-                    .index
-                    .pages
-                    .get(id)
-                    .map(|m| m.title.as_str())
-                    .unwrap_or(id);
-                serde_json::json!({ "id": id, "title": title })
-            })
-            .collect();
-        obj.insert("orphan_pages".into(), serde_json::Value::Array(orphans));
-
-        let tags: serde_json::Map<String, serde_json::Value> = info
-            .tag_counts
-            .iter()
-            .map(|(tag, count)| (tag.clone(), serde_json::json!(count)))
-            .collect();
-        obj.insert("tag_distribution".into(), serde_json::Value::Object(tags));
-
-        let snippets: serde_json::Map<String, serde_json::Value> = detail
-            .snippet_types
-            .iter()
-            .map(|(typ, count)| (typ.clone(), serde_json::json!(count)))
-            .collect();
-        obj.insert("snippet_types".into(), serde_json::Value::Object(snippets));
-    }
-
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&serde_json::Value::Object(obj)).unwrap()
-    );
+    write_json(out, &json)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::make_test_kb;
 
     // --- is_snippet_type ---
 
@@ -339,56 +331,27 @@ mod tests {
 
     // --- compute_detailed_info ---
 
-    fn make_test_kb(
-        pages: &[(&str, &str, &str)],
-    ) -> (std::path::PathBuf, lepiter_core::KnowledgeBaseIndex) {
-        // `tempfile` picks the name: a timestamp cannot, because `SystemTime::now`
-        // ticks at microsecond granularity here, so two tests in the same process
-        // stamp the same value and share a directory.
-        let dir = tempfile::Builder::new()
-            .prefix("lepiter-tui-test-")
-            .tempdir()
-            .expect("temp dir")
-            .keep();
-        for (id, title, body) in pages {
-            let content = serde_json::json!({
-                "uid": {"uuid": id},
-                "pageType": {"title": title},
-                "tags": [],
-                "children": {"items": [
-                    {"__type": "textSnippet", "string": body}
-                ]}
-            });
-            let file_path = dir.join(format!("{id}.lepiter"));
-            std::fs::write(&file_path, serde_json::to_vec(&content).unwrap()).unwrap();
-        }
-        let index = lepiter_core::KnowledgeBase::open(&dir).unwrap();
-        (dir, index)
-    }
-
     #[test]
     fn compute_detailed_info_counts_snippet_types() {
-        let (dir, index) = make_test_kb(&[("p1", "Page One", "hello world")]);
+        let (_dir, index) = make_test_kb(&[("p1", "Page One", "hello world")]);
         let info = compute_detailed_info(&index, None);
         // container types (page, children) are not counted as snippets.
         assert_eq!(info.snippet_types, vec![("textSnippet".to_string(), 1)]);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn compute_detailed_info_detects_orphan_pages() {
         // Two pages, neither links to the other — both should be orphans.
-        let (dir, index) =
+        let (_dir, index) =
             make_test_kb(&[("p1", "Page One", "hello"), ("p2", "Page Two", "world")]);
         let info = compute_detailed_info(&index, None);
         assert_eq!(info.orphan_ids.len(), 2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn compute_detailed_info_excludes_toc_from_orphans() {
         // Two pages, neither links to the other. "p1" is the TOC page.
-        let (dir, index) = make_test_kb(&[
+        let (_dir, index) = make_test_kb(&[
             ("p1", "Table of Contents", "hello"),
             ("p2", "Page Two", "world"),
         ]);
@@ -396,6 +359,5 @@ mod tests {
         // p1 excluded as TOC, only p2 should be orphan.
         assert_eq!(info.orphan_ids.len(), 1);
         assert_eq!(info.orphan_ids[0], "p2");
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

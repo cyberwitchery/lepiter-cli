@@ -555,11 +555,7 @@ fn is_list_snippet(item: &Value) -> bool {
     matches!(extract_type(item), Some("listSnippet"))
 }
 
-fn render_edit_text_lines(
-    text: &str,
-    _links: &mut Vec<crate::render::LinkTarget>,
-    out: &mut Vec<Line<'static>>,
-) {
+fn render_edit_text_lines(text: &str, out: &mut Vec<Line<'static>>) {
     let mut has_line = false;
     for raw_line in normalize_text(text).lines() {
         has_line = true;
@@ -735,7 +731,7 @@ fn render_raw_item_with_highlight(
             .or_else(|| extract_type(item))
             .unwrap_or("");
         if typ == "textSnippet" {
-            render_edit_text_lines(&edit.buffer, ctx.links, ctx.out);
+            render_edit_text_lines(&edit.buffer, ctx.out);
         } else if is_code_snippet(typ) {
             let mut patched = item.clone();
             if let Some(field) = current.and_then(|s| s.field.as_ref())

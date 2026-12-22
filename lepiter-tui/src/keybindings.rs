@@ -443,16 +443,6 @@ mod tests {
         }
     }
 
-    #[allow(dead_code)]
-    fn key_shift(code: KeyCode) -> KeyEvent {
-        KeyEvent {
-            code,
-            modifiers: KeyModifiers::SHIFT,
-            kind: KeyEventKind::Press,
-            state: KeyEventState::NONE,
-        }
-    }
-
     /// Build a minimal App with no pages for testing key routing logic.
     fn make_app() -> App {
         let mut index = lepiter_core::KnowledgeBase::open(fixtures_dir()).unwrap();

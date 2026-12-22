@@ -2,6 +2,14 @@
 
 all notable changes to this project are documented in this file.
 
+## unreleased
+
+### fixed
+- `info`, `ids`, `links`, `show` and `tags` stop quietly when the reader closes
+  the pipe, as in `lepiter-cli links | head`, instead of panicking
+- a command whose output cannot be written, say on a full disk, exits with an
+  error
+
 ## 0.12.4 - 2026-12-05
 
 ### changed

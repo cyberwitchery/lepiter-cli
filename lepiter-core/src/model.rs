@@ -234,18 +234,8 @@ pub enum TitleResolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::fs;
-
-    /// a directory no other test shares. `tempfile` picks the name: a timestamp
-    /// cannot, because `SystemTime::now` ticks at microsecond granularity here, so
-    /// two tests in the same process stamp the same value and share a directory.
-    fn temp_dir_path(name: &str) -> PathBuf {
-        tempfile::Builder::new()
-            .prefix(&format!("lepiter-core-{name}-"))
-            .tempdir()
-            .expect("temp dir")
-            .keep()
-    }
 
     #[test]
     fn search_match_kind_is_meta() {
@@ -372,7 +362,7 @@ mod tests {
 
     #[test]
     fn attachment_resolver_reports_missing_files() -> anyhow::Result<()> {
-        let root = temp_dir_path("attachments");
+        let root = TestDir::new();
         let attachments = root.join("attachments");
         fs::create_dir_all(&attachments)?;
         fs::write(attachments.join("ok.txt"), b"ok")?;
@@ -384,7 +374,6 @@ mod tests {
         let missing = resolver.resolve_existing("attachments/missing.txt");
         assert!(matches!(missing, Err(AttachmentError::Missing(_))));
 
-        fs::remove_dir_all(&root)?;
         Ok(())
     }
 }

@@ -1,5 +1,8 @@
+use std::io::Write;
+
 use anyhow::Result;
 
+use super::output::print;
 use super::{ArgSpec, open_kb, parse_args};
 
 const SPEC: ArgSpec<'static> = ArgSpec {
@@ -15,8 +18,10 @@ pub fn run_ids(args: Vec<String>) -> Result<()> {
     };
 
     let index = open_kb(&args.kb_path(0))?;
-    for meta in index.sorted_pages() {
-        println!("{}", meta.id);
-    }
-    Ok(())
+    print(|out| {
+        for meta in index.sorted_pages() {
+            writeln!(out, "{}", meta.id)?;
+        }
+        Ok(())
+    })
 }

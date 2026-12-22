@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 
 use anyhow::{Result, bail};
-use lepiter_core::{KnowledgeBaseIndex, PageId, SearchHit, SearchMatchKind, render_page_to_text};
+use lepiter_core::{KnowledgeBaseIndex, PageId, PageText, SearchHit, SearchMatchKind};
 
 use super::format::truncate_chars;
 use super::output::{print, write_json};
@@ -38,7 +38,7 @@ pub fn run_search(args: Vec<String>) -> Result<()> {
 
     let index = open_kb(&args.kb_path(1))?;
     let hits = index.search_hits(&query, args.has("--full-text"));
-    let snippets = content_snippets(&index, &hits, &query.to_lowercase());
+    let snippets = content_snippets(&index, &hits, &query);
 
     print(|out| {
         if json {
@@ -51,32 +51,21 @@ pub fn run_search(args: Vec<String>) -> Result<()> {
     })
 }
 
-/// Renders each content-match hit to text and extracts a matching-context
-/// snippet, keyed by page id.
-///
-/// Title and tag hits carry no snippet and are skipped. A content hit whose
-/// rendered text does not contain the needle — the content match is decided on
-/// un-rendered node text, so rendering can move the match out of reach — is
-/// simply absent from the map, and callers render an empty snippet for it.
+/// The text around the match on each content hit, keyed by page id. Title and
+/// tag hits carry no snippet.
 fn content_snippets(
     index: &KnowledgeBaseIndex,
     hits: &[SearchHit],
-    needle_lower: &str,
+    query: &str,
 ) -> HashMap<PageId, String> {
-    let mut snippets = HashMap::new();
-    for hit in hits {
-        if hit.kind != SearchMatchKind::Content {
-            continue;
-        }
-        let Ok(page) = index.load_page(&hit.id) else {
-            continue;
-        };
-        let raw = render_page_to_text(&page);
-        if let Some(snippet) = matching_snippet(&raw, needle_lower) {
-            snippets.insert(hit.id.clone(), snippet);
-        }
-    }
-    snippets
+    hits.iter()
+        .filter(|hit| hit.kind == SearchMatchKind::Content)
+        .filter_map(|hit| {
+            let text = PageText::new(&index.load_page(&hit.id).ok()?);
+            let (text, matched) = text.find(query)?;
+            Some((hit.id.clone(), matching_snippet(text, matched)?))
+        })
+        .collect()
 }
 
 /// One hit, as `search --json` prints it.
@@ -219,7 +208,7 @@ mod tests {
         hits: &[SearchHit],
         query: &str,
     ) -> HashMap<PageId, String> {
-        content_snippets(index, hits, &query.to_lowercase())
+        content_snippets(index, hits, query)
     }
 
     // --- JSON output ---

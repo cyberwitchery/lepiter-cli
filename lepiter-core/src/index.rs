@@ -17,7 +17,7 @@ use crate::model::{
 };
 use crate::parse::parse_item_recursive;
 use crate::properties::KbProperties;
-use crate::render::page_content_contains;
+use crate::search::page_content_contains;
 use crate::util::{
     PageAnnotation, extract_attachment_relative, extract_links, extract_page_annotations,
     extract_uuid_like, is_external_target, uid_from_base36, uid_from_uuid, uuid_from_uid,

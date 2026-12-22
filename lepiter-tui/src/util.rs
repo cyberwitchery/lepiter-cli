@@ -3,6 +3,7 @@
 use std::borrow::Borrow;
 use std::env;
 use std::hash::Hash;
+use std::ops::Range;
 
 use indexmap::IndexMap;
 
@@ -21,24 +22,6 @@ pub fn cache_limit_from_env_allow_zero(var: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-/// Map a byte offset in `raw.to_lowercase()` to the corresponding byte offset
-/// in `raw`. Walks both strings' characters in tandem so the result is correct
-/// even when lowercasing changes byte lengths (e.g. multi-byte characters).
-pub fn lower_byte_to_raw_byte(raw: &str, lower_pos: usize) -> usize {
-    let mut raw_byte = 0usize;
-    let mut lower_byte = 0usize;
-    for ch in raw.chars() {
-        if lower_byte >= lower_pos {
-            return raw_byte;
-        }
-        raw_byte += ch.len_utf8();
-        for lch in ch.to_lowercase() {
-            lower_byte += lch.len_utf8();
-        }
-    }
-    raw_byte
-}
-
 pub fn truncate_chars(input: &str, max_chars: usize) -> String {
     let mut chars = input.chars();
     let mut out = String::new();
@@ -55,29 +38,17 @@ pub fn truncate_chars(input: &str, max_chars: usize) -> String {
     out
 }
 
-/// Build a short context snippet around the first case-insensitive occurrence
-/// of `needle_lower` within `raw`.
+/// Build a short context snippet around `matched`, a byte range of `text`.
 ///
-/// `needle_lower` must already be lowercased. The window spans roughly 40 bytes
-/// before the match and 80 after, snapped to `char` boundaries, with line breaks
-/// (both `\n` and `\r`) flattened to spaces and the result trimmed and capped at
-/// 120 characters. The returned snippet is always a single line, so callers can
-/// write it to a terminal or a line-delimited stream unescaped.
-/// Returns `None` when `needle_lower` is empty, does not appear in `raw`, or the
-/// surrounding window is blank after trimming.
-pub fn matching_snippet(raw: &str, needle_lower: &str) -> Option<String> {
-    if needle_lower.is_empty() {
-        return None;
-    }
-    let lower = raw.to_lowercase();
-    let lower_idx = lower.find(needle_lower)?;
-
-    let raw_match = lower_byte_to_raw_byte(raw, lower_idx);
-    let raw_end = lower_byte_to_raw_byte(raw, lower_idx + needle_lower.len());
-
-    let start = raw.floor_char_boundary(raw_match.saturating_sub(40));
-    let end = raw.ceil_char_boundary((raw_end + 80).min(raw.len()));
-    let fragment = raw[start..end].replace(['\n', '\r'], " ");
+/// The window spans roughly 40 bytes before the match and 80 after, snapped to
+/// `char` boundaries, with line breaks (both `\n` and `\r`) flattened to spaces
+/// and the result trimmed and capped at 120 characters. The returned snippet is
+/// always a single line, so callers can write it to a terminal or a
+/// line-delimited stream unescaped. `None` when the window is blank.
+pub fn matching_snippet(text: &str, matched: Range<usize>) -> Option<String> {
+    let start = text.floor_char_boundary(matched.start.saturating_sub(40));
+    let end = text.ceil_char_boundary((matched.end + 80).min(text.len()));
+    let fragment = text[start..end].replace(['\n', '\r'], " ");
     let fragment = fragment.trim();
     if fragment.is_empty() {
         None
@@ -425,33 +396,32 @@ mod tests {
 
     // ── matching_snippet ───────────────────────────────────────────
 
+    fn snippet_of(text: &str, needle: &str) -> Option<String> {
+        matching_snippet(text, lepiter_core::find_ignore_case(text, needle)?)
+    }
+
     #[test]
     fn matching_snippet_returns_context_around_match() {
         let raw = "the quick brown fox jumps over the lazy dog";
-        let snippet = matching_snippet(raw, "fox").unwrap();
+        let snippet = snippet_of(raw, "fox").unwrap();
         assert_eq!(snippet, "the quick brown fox jumps over the lazy dog");
     }
 
     #[test]
     fn matching_snippet_is_case_insensitive() {
         let raw = "The Quick Brown FOX";
-        let snippet = matching_snippet(raw, "fox").unwrap();
+        let snippet = snippet_of(raw, "fox").unwrap();
         assert_eq!(snippet, "The Quick Brown FOX");
     }
 
     #[test]
     fn matching_snippet_absent_needle_returns_none() {
-        assert!(matching_snippet("the quick brown fox", "zzz").is_none());
-    }
-
-    #[test]
-    fn matching_snippet_empty_needle_returns_none() {
-        assert!(matching_snippet("some text", "").is_none());
+        assert!(snippet_of("the quick brown fox", "zzz").is_none());
     }
 
     #[test]
     fn matching_snippet_flattens_newlines() {
-        let snippet = matching_snippet("alpha\nbeta needle gamma", "needle").unwrap();
+        let snippet = snippet_of("alpha\nbeta needle gamma", "needle").unwrap();
         assert!(!snippet.contains('\n'), "{snippet:?}");
         assert!(snippet.contains("beta needle gamma"), "{snippet:?}");
     }
@@ -460,7 +430,7 @@ mod tests {
     fn matching_snippet_flattens_carriage_returns() {
         // CRLF-authored content leaves a bare CR behind once the '\n' is
         // flattened, and a terminal reads that as a cursor return.
-        let snippet = matching_snippet("alpha\r\nbeta needle gamma", "needle").unwrap();
+        let snippet = snippet_of("alpha\r\nbeta needle gamma", "needle").unwrap();
         assert!(!snippet.contains('\r'), "{snippet:?}");
         assert!(snippet.contains("beta needle gamma"), "{snippet:?}");
     }
@@ -469,7 +439,7 @@ mod tests {
     fn matching_snippet_truncates_to_120_chars() {
         // a long run around the match is cut to the snippet cap and marked as cut.
         let raw = format!("{}needle{}", "x".repeat(100), "x".repeat(500));
-        let snippet = matching_snippet(&raw, "needle").unwrap();
+        let snippet = snippet_of(&raw, "needle").unwrap();
         assert!(
             snippet.chars().count() <= 120,
             "{} chars",
@@ -482,7 +452,7 @@ mod tests {
     #[test]
     fn matching_snippet_preserves_accented_content() {
         let raw = "café münchen straße — needle here";
-        let snippet = matching_snippet(raw, "needle").unwrap();
+        let snippet = snippet_of(raw, "needle").unwrap();
         assert_eq!(snippet, raw);
     }
 
@@ -492,7 +462,7 @@ mod tests {
         // so lowered byte offsets diverge from raw ones; the mapping must land
         // on a char boundary or slicing the raw text would panic.
         let raw = "\u{212A}elvin scale, needle tail";
-        let snippet = matching_snippet(raw, "needle").unwrap();
+        let snippet = snippet_of(raw, "needle").unwrap();
         assert_eq!(snippet, raw);
     }
 }

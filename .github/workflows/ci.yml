@@ -17,7 +17,7 @@ permissions:
 jobs:
   rust:
     name: Rust
-    uses: cyberwitchery/.github/.github/workflows/rust-ci.yml@6d128fb9881ce67f813961f072c66070dbcf1a74 # main
+    uses: cyberwitchery/.github/.github/workflows/rust-ci.yml@09ea9ed2ad7249d1be32d368c353b3cbdce05ab5 # main
     with:
       coverage-args: --package lepiter-core --all-features
       coverage-threshold: 75
